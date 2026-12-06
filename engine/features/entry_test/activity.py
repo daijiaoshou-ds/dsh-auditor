@@ -33,13 +33,21 @@
 
 两条检测：
 
-- **纵向（稀疏大额）**：这个科目在群里各桶平均占比 ≤1%、金额 ≥100 万。不看它属于谁，
-  只看"这么少、这么大"——1,911 万的其他应收款只有 1 张凭证，就是这种形状。
+- **纵向（稀疏大额）**：这个科目在群里各桶平均占比 ≤1%，**且用到它的凭证不超过
+  本群的 1%**。不看它属于谁，只看"这么少"——1,911 万的其他应收款只有 1 张凭证，
+  就是这种形状。金额不设门槛：够不上重要性水平的照样进表，「是否超过重要性水平」
+  记「否」。
 - **横向（跨对抗群）**：它有家，家是别的群，而本群与那个群性质对抗（供应链↔销售，
   三者↔筹资）。跨对抗群的组合是结构性的错位，不看金额。
 
+**"稀疏"要两条一起看。** 只看各桶平均占比，群越大越容易被判稀疏：费用群 1,722 张
+凭证里 26 张领料（每张 5 千），平均占比 0.5%，看着"极少"，其实是每月都在发生的
+常态业务。加一条笔数密度——每 100 张凭证里最多 1 张用到它——才是"混进来了一个
+不属于这里的东西"的形状：费用群里的发出商品只有 1 张、2,034 万。
+
 费用群天然模糊（群内第一名只占 51%，其他群都在 82% 以上），它允许出现供应链、销售
-的科目——费用部门领料、低值易耗品摊销都是这种形状。所以横向只在"对抗群"之间成立。
+的科目——费用部门领料、低值易耗品摊销都是这种形状。所以横向只在"对抗群"之间成立；
+纵向那一条由笔数密度把常态借用挡在外面。
 """
 
 from __future__ import annotations
@@ -50,6 +58,7 @@ import numpy as np
 import pandas as pd
 
 from . import leads as lead_mod
+from . import materiality
 
 LAYER = "个体层"
 
@@ -62,12 +71,23 @@ MEMBER_MIN = 10
 HOME_EFFECTIVE = 2.0
 # 这三类桶是机械凭证，科目构成由记账规则决定，不进点乘矩阵
 EXCLUDE = ("资金内部往来", "期末结转", "汇兑损益")
+# 这些科目在每个业务群都会出现，它们的"家"没有业务含义，不能拿来判"跑到别的活动"。
+# 应交税费是唯一确定的一类：采购有进项、销售有销项、薪酬有个税。C 账里它被点乘矩阵
+# 判给了供应链（采购凭证多），于是销售凭证里的销项税被报成"跨群错位" 2,405 万——纯误报。
+# 应付账款**不在**此列：它在销售群出现确实是采购与销售的边界没划清（B 账 41 张 974 万）。
+UNIVERSAL = ("应交税费",)
 # 群内占比低于它算"稀疏"
 RARE_SHARE = 0.01
-# 稀疏还要够大才算一条线索
-MIN_AMOUNT = 1_000_000.0
-# 到这个数以上算高优先级
-HIGH_AMOUNT = 10_000_000.0
+# 画像（"这个群靠什么科目认出来"）的最低份额：5% 约等于"这个群平均每 20 张凭证
+# 有 1 张用到它"。低于这个数的科目，是这个群里一年只登台一两次的偶发科目——它们
+# 有"家"（有效桶数 ≤2）只是因为别处更不用它，把 0.5% 的资本公积写成"特色科目"
+# 会让读者拿着科目名去明细里找，而明细里一行标记都没有。
+FEATURE_MIN = 0.05
+# 画像表每个群最多列几个科目
+FEATURE_TOP = 5
+# 金额门槛不再写死：三条检测共用「重要性水平」（materiality.py）。
+# 以前这里是 100 万，而 100 万恰好约等于两份账的 P98——看着能用，其实是巧合，
+# 换一份规模不同的账就失准。
 
 
 def config() -> Dict[str, Dict[str, Any]]:
@@ -82,7 +102,11 @@ def config() -> Dict[str, Dict[str, Any]]:
         if str(name).startswith("_"):
             continue
         out[str(name)] = {"buckets": list(info.get("buckets") or []),
-                          "rivals": set(info.get("rivals") or [])}
+                          "rivals": set(info.get("rivals") or []),
+                          # 这个群允许出现的跨群科目：同一个科目名担了两件事时
+                          # （主营业务成本：采购侧运输报关费 + 销售侧结转成本），
+                          # 归属被判到别处，但出现在本群不算错位
+                          "exempt": set(info.get("exempt") or [])}
     return out
 
 
@@ -137,6 +161,10 @@ def homes_of(rows: pd.DataFrame,
 
     out: Dict[str, str] = {}
     for subject in share.columns:
+        # 税费这类"每个群都有"的科目没有家，不进 home —— 否则横向检测会把它判给
+        # 凭证量最大的群，再从别的群里把它报出来
+        if str(subject).strip() in UNIVERSAL:
+            continue
         values = share[subject]
         hhi = float((values ** 2).sum())
         if hhi <= 0 or 1.0 / hhi > HOME_EFFECTIVE:
@@ -148,12 +176,22 @@ def homes_of(rows: pd.DataFrame,
 
 
 def detect(frame: pd.DataFrame, bucket_of: Optional[Dict[str, str]] = None,
-           groups: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """群 × 科目 → 稀疏大额 / 跨对抗群。`bucket_of` 是 {凭证号: 业务活动}。"""
+           groups: Optional[Dict[str, Dict[str, Any]]] = None,
+           level: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """群 × 科目 → 稀疏大额 / 跨对抗群。`bucket_of` 是 {凭证号: 业务活动}。
+
+    `level` 是重要性水平（materiality.level）：**它不再决定线索存不存在，只决定
+    「是否超过重要性水平」**。横纵向两条判据都只看性质（家在不在别群、占比够不够低），
+    金额只用于分档。
+    """
     groups = groups or config()
     if frame is None or frame.empty or not bucket_of or not groups:
         return {"leads": [], "stats": {"groups": 0, "cells": 0,
                                        "skipped": "没有分组配置"}}
+
+    level = level or materiality.level(frame)
+    threshold = float(level.get("amount") or 0.0)
+    high = float(level.get("high") or 0.0)
 
     work = pd.DataFrame({
         "vid": frame["vid"].astype(str),
@@ -213,27 +251,65 @@ def detect(frame: pd.DataFrame, bucket_of: Optional[Dict[str, str]] = None,
     subject_money = local.groupby("subject")["amount"].sum().to_dict()
     share["金额占比"] = [float(a) / float(subject_money.get(s, 0) or 1)
                          for a, s in zip(share["金额"], share["科目"])]
+    # 群 × 科目 → 用到它的凭证张数。稀疏要"真罕见"，光看占比不够：
+    # 一个 1,700 张的群里 26 张领料，各桶平均占比只有 0.5%，但它是常态业务。
+    cell_vids = local.groupby(["group", "subject"])["vid"].nunique().to_dict()
+    group_size = {group: int(sum(bucket_n.get(b, 0) for b in info["buckets"]))
+                  for group, info in groups.items()}
 
     out: List[Dict[str, Any]] = []
+    # 这个群里真正进了线索（也就是 Excel 里标了「是」）的科目。
+    # 它跟"特色科目"是两个集合：特色科目是这个群的**家户**（owner == 本群），
+    # 线索科目一定**不是**本群的家户（横向要求家在对抗群，纵向要求家不在本群）。
+    # 所以画像表里列的是"这个群平常长什么样"，右边那列才是"明细里筛得到的"。
+    flagged: Dict[str, List[str]] = {}
     for item in share.itertuples(index=False):
         group, subject = str(item.群), str(item.科目)
         if float(item.金额) <= 0:          # 群里没发生过，谈不上稀疏或外来
             continue
+        if subject.strip() in UNIVERSAL:   # 每个群都有的科目，没有"错位"可言
+            continue
         info = groups[group]
         owner = home.get(subject)
+        # 金额不是准入条件，只是轻重：跨群错位哪怕只有几千块，性质仍然是错的，
+        # 它照样进表，只是「是否超过重要性水平」记「否」。
         crossed = (owner is not None and owner != group
-                   and owner in info["rivals"])
+                   and owner in info["rivals"]
+                   and subject not in info.get("exempt", ()))
         # 本群有某个桶把它当主力（≥50%），它就是这个群的科目：
         # 利润分配桶只有 2 张、够不上群平均，但利润分配就是它的科目，不该报
         mine = cell_n[(cell_n["act"].isin(info["buckets"]))
                       & (cell_n["subject"] == subject)]
         owned = bool(((mine["n"] >= 1) & (mine["n"] / mine["N"] >= 0.50)).any())
+
+        # 稀疏还得站得住，三个前提缺一不可：
+        #  · 它在本群真的落进过计入平均的桶（hits > 0）。如果全落在不到 10 张的
+        #    小桶里、那些桶被排除在平均之外，"群内平均占比"就会算成 0.00%——
+        #    那不是稀疏，是没算到（累计折旧 2 张全在 6 张的折旧摊销桶里就是这样）。
+        #  · 别的群至少也用过它一次（outside > 0）。全账只有这两张、都在本群，
+        #    说明这是它唯一的落点，谈不上"本群不该用它"（存货跌价准备就是这样）。
+        #  · 它在本群**真的罕见**：用到它的凭证占本群凭证 ≤1%。只卡"各桶平均占比"
+        #    不够——那是金额份额，群越大越容易小。费用群里 26 张领料（每张 5 千）
+        #    平均只占 0.5%，可它是每月都发生的常态业务。而"每 100 张凭证里最多
+        #    1 张用到它"才是"混进来了一个不属于这里的东西"的形状。
+        members = [b for b in info["buckets"]
+                   if b in bucket_n.index and bucket_n[b] >= MEMBER_MIN]
+        counted = cell_n[(cell_n["act"].isin(members))
+                         & (cell_n["subject"] == subject)]
+        hits = int(len(counted[counted["n"] > 0]))
+        outside = int(every[(every["subject"] == subject)
+                            & (~every["act"].isin(info["buckets"]))]["vid"].nunique())
+        used = int(cell_vids.get((group, subject), 0))
+        density = used / group_size[group] if group_size.get(group) else 1.0
         sparse = (not owned and owner != group
+                  and hits > 0 and outside > 0
                   and float(item.占比) <= RARE_SHARE
-                  and float(item.金额) >= MIN_AMOUNT)
+                  and density <= RARE_SHARE)
         if not crossed and not sparse:
             continue
 
+        amount = float(item.金额)
+        below = amount < threshold
         vids = (local[(local["group"] == group) & (local["subject"] == subject)]
                 .groupby("vid")["amount"].sum().sort_values(ascending=False).index.tolist())
         why: List[str] = []
@@ -241,16 +317,21 @@ def detect(frame: pd.DataFrame, bucket_of: Optional[Dict[str, str]] = None,
             why.append(f"「{subject}」的家在「{owner}」群，而{owner}与「{group}」性质对抗")
         if sparse:
             why.append(f"它在「{group}」里各桶平均只占 {item.占比:.2%}，"
-                       f"金额却有 {float(item.金额):,.0f} 元"
+                       f"{used} 张凭证占本群 {density:.2%}，"
+                       f"金额却有 {amount:,.0f} 元"
                        f"（占该科目全账金额的 {item.金额占比:.0%}）")
 
+        # 只有达重要性水平的才进画像表的"线索科目"：那一列要能在明细里筛到，
+        # 未达的线索不标行，列上去读者会找不到。
+        if not below:
+            flagged.setdefault(group, []).append(subject)
         out.append(lead_mod.lead(
-            layer=LAYER, kind="科目组合孤立",
+            layer=LAYER, kind=lead_mod.KIND_ACTIVITY,
             subject=f"{group} · {subject}",
             evidence="；".join(why) + "。",
-            vouchers=vids, count=len(vids), amount=float(item.金额),
-            priority=("高" if float(item.金额) >= HIGH_AMOUNT
-                      else "中" if float(item.金额) >= MIN_AMOUNT else "低")))
+            vouchers=vids, count=len(vids), amount=amount,
+            priority=("高" if amount >= high else ("低" if below else "中")),
+            below=below))
 
     share_map = {(str(r.群), str(r.科目)): float(r.占比)
                  for r in share.itertuples(index=False)}
@@ -258,20 +339,24 @@ def detect(frame: pd.DataFrame, bucket_of: Optional[Dict[str, str]] = None,
     for group in groups:
         items = [(s, share_map.get((group, s), 0.0))
                  for s, owner in home.items() if owner == group]
-        items = [(s, v) for s, v in items if v > 0]
+        # 只留"这个群真的常用"的：0.5% 的资本公积不叫特色
+        items = [(s, v) for s, v in items if v >= FEATURE_MIN]
         items.sort(key=lambda pair: -pair[1])
         if items:
-            features[group] = [[s, f"{v:.1%}"] for s, v in items[:6]]
+            features[group] = [[s, f"{v:.1%}"] for s, v in items[:FEATURE_TOP]]
 
     stats = {
         "groups": len(groups),
         "cells": int(len(share)),
         "features": features,
+        "flagged": {group: list(names) for group, names in flagged.items()},
+        "feature_min": FEATURE_MIN,
         "homes": dict(sorted(home.items())),
-        "sizes": {group: int(sum(bucket_n.get(b, 0) for b in groups[group]["buckets"]))
-                  for group in groups},
+        "sizes": group_size,
         "prior": PRIOR,
         "rare_share": RARE_SHARE,
-        "min_amount": MIN_AMOUNT,
+        "materiality": level,
+        "kept": sum(1 for item in out if not item.get("未达重要性水平")),
+        "below": sum(1 for item in out if item.get("未达重要性水平")),
     }
     return {"leads": out, "stats": stats}

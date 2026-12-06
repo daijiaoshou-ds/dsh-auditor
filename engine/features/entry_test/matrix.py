@@ -1,33 +1,66 @@
 # -*- coding: utf-8 -*-
-"""个体层的第二块：科目对孤立（借×贷 矩阵 + 两端份额）。
+r"""个体层的第二块：科目组合异常（"寄生"的科目）。
 
-逐笔看凭证看不出"这一对科目不该一起出现"——一笔装修费挂其他应付款，单看很正常。
-**整本账的边**才看得出来：原材料一年动两千次，从不走预计负债；而预计负债一年只
-登台三次，两次是给原材料当对手方。
+逐笔看凭证看不出"这个科目不该在这儿"——一笔装修费挂其他应付款，单看很正常。
+**整本账的出场分布**才看得出来：营业外收入一年登台 16 次，16 次全在采购发票里，
+一次都没跟其他非经常科目同现——它在采购发票里"寄生"。
 
-矩阵的每一格是「借 X → 贷 Y」的凭证数，于是有两种份额：
+## 矩阵怎么建
 
-    σ_row = 这条边 / X 作借方出现的凭证数   —— 这笔钱在 X 的往来里占多少
-    σ_col = 这条边 / Y 作贷方出现的凭证数   —— Y 的收入里有多少来自 X
+只数一件事：**同一张凭证里同时出现了哪些科目**。
 
-**判据只有一条**：σ_row 低（对 X 是罕见通道）且 σ_col 高（对 Y 是主要来源）。
-两个缺一不可——只看 σ_row，所有一次性往来都算（借方对谁都很罕见）；只看 σ_col，
-会选出"某个科目的唯一用途"（那只是它本来的用途，不是异常）。
+- 行与列都是全部一级科目（结转损益、汇兑损益、资金内部往来的凭证先剔掉）。
+- 格子里是**凭证数** $M_{ij}=|V(i)\cap V(j)|$，一张凭证内先对科目去重。
+- 对角线是自环（同一凭证里该科目出现不止一次）。
+- **对称**：$M_{ij}=M_{ji}$，只算上三角，另一半照抄。
 
-**不设"枢纽杂音""孤立双边"这类分档**：它们是同一套份额的另外两种阈值组合，不是
-三种不同的现象；给每一档起个名字，读者要多记三个词，而这三个词不携带信息——
-两端都稀有就是两端都稀有，样本量 1 的"专享"是废话。
+不建边、红字不翻方向、不记金额——这三条是上一版踩坑后退回来的（旧版给每行造有向记录，
+同一笔会被两端各写一遍，于是要额外去重；红字一翻方向又乱了；金额混进来会让"1 张大额"
+和"5 张小额"没法比）。
 
-**不用 E 与 lift**：E 假设"一张凭证有 X"和"一张凭证有 Y"互相独立，而分录是业务
-驱动的、从来不独立。更硬的问题是它会在两端规模悬殊时失效——若原材料出现在所有
-凭证里，它的概率是 100%，于是 E 恒等于实际、lift 恒等于 1；反之 E 趋近 0 时 lift
-会爆到几千（实测 E<0.5 的边 lift 中位数 24、最大 2,619）。lift 是"关联度"，不是
-"异常度"，这里不拿它当判据，也不在报告里展示。
+## 怎么判：一个对称的寄生指数
+
+$$S_{ij}=R(g_i,g_j)\cdot\left|\frac{M_{ij}}{d_i}-\frac{M_{ij}}{d_j}\right|\cdot\frac{M_{ij}}{M_{ij}+k}$$
+
+$d_i$ 是含科目 $i$ 的凭证数（不是矩阵行和——行和会把一张多科目凭证重复计数）。
+
+三项各有分工，**交换 $i,j$ 都不变**，所以 $S$ 严格对称：
+
+| 项 | 作用 |
+|---|---|
+| $R(g_i,g_j)$ | 组对先验：哪种跨组算正常（9×9 表，见 `_RISK_PAIRS`） |
+| $\left|M/d_i-M/d_j\right|$ | **寄生指数**：一端 100%、一端 1.3% 时差 0.987——"谁住在谁家"本身就是信号，而且不破坏对称 |
+| $M/(M+k)$ | 样本量收缩：2 张压到 0.29，16 张保留 0.76。防"3 张凭证的边"靠小分母冲榜 |
+
+**没有硬阈值**。$R$、张数、占比三个门槛全部取消，排序取前 `TOP_EDGES` 条边，再按
+"主角"（占比高的那一端）折叠成一条线索——同一件事被拆成五六条边是上一版的毛病。
+
+### 为什么不是上次那三个阈值
+
+上一版是 `R ≥ 1.5 且 张数 ≥ 5 且 占比 ≥ 50%`，三个数都是看着结果挑的。代价很实在：
+
+- `R ≥ 1.5` 把「采购↔销售 = 1.0」整类砍掉，序时账2 的「销售 · 应付账款 41 张 974 万」
+  跟着消失；
+- `占比 ≥ 50%` 砍掉了「财务费用 → 资本公积 4 笔 261 万」（占财务费用全账 1.2%）。
+
+现在这两类改由样本量收缩和寄生指数处理，不再靠砍。
+
+### 试过但不用的量
+
+| 试法 | 结果 | 原因 |
+|---|---|---|
+| 二次型 $M_{ij}(x_i-x_j)^2$ + 人工坐标 | top 是「应付账款—应交税费 551 张」 | 高频边霸榜（$551\times9>16\times81$） |
+| Fiedler 向量 / 谱嵌入 | top 是「银行存款—应收账款」 | 把最常规科目推到极值端（$\lambda_2/\lambda_{max}=0.0004$） |
+| 低秩重构残差 | 落在存货流转的正常链条上 | 残差大不等于异常 |
+| 泊松显著性（实际 vs 度数期望） | 「应收账款—主营业务收入 171 张，18 倍」 | 借贷必相等，独立性假设不成立 |
+| 对称几何平均 $\ln(1+M)/\sqrt{\ln d_i\ln d_j}$ | 2 张的边几乎追平 16 张的 | 分母只反映科目体积，不反映这条边的样本量 |
+| Wilson 下界取 min | 16/520 的边被压到 0.036 | 一端是大科目就把整条边压死 |
+
+**这一层抓不到「两端都是大科目」的错配**（销售业务用了应付账款 41 张，两端各占 6.4% 和
+2.9%，差值太小）。那类线索归「科目与业务活动不匹配」（§5.7），两层分工。
 """
-
 from __future__ import annotations
 
-from collections import defaultdict
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -37,144 +70,179 @@ from . import leads as lead_mod
 
 LAYER = "个体层"
 
-# 稀有：全年出现这么多次以内才谈得上"一条通道"
-RARE_MAX = 5
-# 借方端要够活跃，它的"份额极低"才有信息量（一年只动两次的科目，份额 100% 也不稀奇）
-ACTIVE_MIN = 100
-# 贷方端要够冷门，它的"被专享"才说明问题
-COLD_MAX = 50
-# 对借方：这条边占它全部往来的比例要低于这个数（罕见通道）
-SIGMA_ROW = 0.02
-# 对贷方：这条边占它全部来源的比例要高于这个数（主要来源）
-SIGMA_COL = 0.30
-# 边金额下限：不到 10 万的边不进线索
-MIN_EDGE_AMOUNT = 100_000.0
-# 大额：边内最大单笔要在全账 P98 以上
-BIG_QUANTILE = 0.98
-BIG_MIN = 50_000.0
+# ── 十个业务循环：科目 → 组 ─────────────────────────────────────────────────
+# 筹资拆成"债务筹资"和"权益"：应付利息跟财务费用结对是计提利息（天经地义），
+# 资本公积跟财务费用结对才是异常。混在一组里，R 设 0 会漏掉资本公积、设 1.5 会
+# 误报应付利息——一组一个权重装不下两种性质。
+GROUPS: Tuple[str, ...] = ("采购", "存货", "生产", "销售", "费用",
+                           "资产", "债务筹资", "权益", "非经常", "管道")
 
-# 边级白名单：这些科目对天然稀有，不是疑点
-_CLOSING = ("本年利润", "利润分配")
-_COST = ("主营业务成本", "其他业务成本")
-_INVENTORY = ("库存商品", "发出商品", "生产成本", "劳务成本", "合同履约成本",
-              "开发成本", "消耗性生物资产", "半成品", "委托加工物资")
+GROUP: Dict[str, str] = {
+    # 管道：钱和税，跟谁都能连
+    "银行存款": "管道", "库存现金": "管道", "其他货币资金": "管道", "应交税费": "管道",
+    # 采购：对外的钱和票
+    "应付账款": "采购", "应付票据": "采购", "应付账款暂估": "采购",
+    "应付暂估款": "采购", "预付账款": "采购", "材料采购过渡": "采购",
+    # 存货：东西本身（含在制品与已发货未确认收入）
+    "原材料": "存货", "周转材料": "存货", "委托加工物资": "存货",
+    "半成品": "存货", "产成品": "存货", "库存商品": "存货", "发出商品": "存货",
+    # 主营业务成本是"已售存货的成本"，跟着存货走。放销售组的话，采购侧的运输费、
+    # 报关费（直接计入主营业务成本）会被判成"销售用了采购科目"
+    "主营业务成本": "存货",
+    # 生产：人工与制造费用
+    "制造费用": "生产", "应付职工薪酬": "生产", "生产成本": "生产",
+    # 销售
+    "主营业务收入": "销售", "应收账款": "销售", "应收票据": "销售",
+    "销售费用": "销售", "税金及附加": "销售", "预收账款": "销售",
+    # 费用：期间费用与往来。预计负债是预提的质保/诉讼费用，跟着费用走
+    "管理费用": "费用", "研发费用": "费用", "财务费用": "费用",
+    "其他应付款": "费用", "其他应付款暂估": "费用", "其他应收款": "费用",
+    "其他业务收入": "费用", "其他业务支出": "费用", "应收利息": "费用",
+    "应收股利": "费用", "预计负债": "费用",
+    # 资产：长期资产、备抵、减值、投资
+    "固定资产": "资产", "在建工程": "资产", "累计摊销": "资产", "长期应收款": "资产",
+    "固定资产清理": "资产", "存货跌价准备": "资产", "资产减值损失": "资产",
+    "交易性金融资产": "资产", "长期待摊费用": "资产", "递延所得税资产": "资产",
+    "待处理财产损溢": "资产", "公允价值变动损益": "资产",
+    "累计折旧": "资产", "使用权资产折旧": "资产", "使用权资产累计折旧": "资产",
+    # 债务筹资：借钱形成的负债
+    "短期借款": "债务筹资", "长期应付款": "债务筹资", "应付利息": "债务筹资",
+    "租赁负债": "债务筹资",
+    # 权益：股东的钱
+    "资本公积": "权益", "股本": "权益", "库存股": "权益", "实收资本": "权益",
+    # 非经常：营业外与投资收益。递延收益是政府补助的递延，跟着非经常走
+    "营业外收入": "非经常", "营业外支出": "非经常", "其他收益": "非经常",
+    "投资收益": "非经常", "本年利润": "非经常", "递延收益": "非经常",
+}
 
+# ── 组对风险 10×10（对称）。每条带理由；改一个数要能说清为什么 ──────────────
+_RISK_PAIRS: Tuple[Tuple[str, str, float, str], ...] = (
+    ("管道", "采购", 0.1, "付货款"),
+    ("管道", "存货", 0.1, "直接收款发货、直接付款买料"),
+    ("管道", "生产", 0.1, "发工资、付折旧性支出"),
+    ("管道", "销售", 0.1, "收货款、缴税"),
+    ("管道", "费用", 0.1, "付费用、报销"),
+    ("管道", "资产", 0.1, "买设备、收处置款"),
+    ("管道", "债务筹资", 0.1, "借款到账、还款、付息"),
+    ("管道", "权益", 0.1, "股东出资到账、分红"),
+    ("管道", "非经常", 0.5, "钱直接进出非经常：手续费返还、补贴（正常）与罚款、捐赠（可疑）都在这里"),
+    ("采购", "存货", 0.2, "进料入库"),
+    ("存货", "生产", 0.1, "生产领料、完工入库"),
+    ("存货", "销售", 0.1, "结转销售成本"),
+    ("生产", "销售", 0.2, "产成品转销售"),
+    ("采购", "生产", 0.5, "采购直接进生产成本（委外加工）"),
+    ("采购", "销售", 1.0, "销售业务里出现采购科目"),
+    ("采购", "费用", 0.3, "预付的广告费、服务费转销"),
+    ("存货", "费用", 0.4, "研发领料、样品领用"),
+    ("销售", "费用", 0.2, "出口收汇的手续费与汇兑损益计入财务费用、费用分摊"),
+    ("生产", "费用", 0.0, "工资、折旧在制造费用与管理费用之间分摊，本账最常见的动作"),
+    ("采购", "资产", 0.3, "买设备挂应付账款"),
+    ("存货", "资产", 0.3, "存货跌价、工程领料"),
+    ("生产", "资产", 0.3, "在建工程分摊人工"),
+    ("销售", "资产", 0.3, "处置资产同时确认收入"),
+    ("费用", "资产", 0.3, "折旧摊销计入期间费用"),
+    ("采购", "债务筹资", 1.5, "采购业务里出现借款"),
+    ("存货", "债务筹资", 1.5, "存货里出现借款费用（资本化）"),
+    ("生产", "债务筹资", 1.5, "生产成本里出现租赁负债、利息"),
+    ("销售", "债务筹资", 1.5, "销售业务里出现借款"),
+    ("采购", "权益", 1.5, "采购业务里出现股本、资本公积"),
+    ("存货", "权益", 1.5, "存货凭证里出现权益科目"),
+    ("生产", "权益", 1.5, "生产凭证里出现权益科目"),
+    ("销售", "权益", 1.5, "销售业务里出现资本公积"),
+    ("债务筹资", "费用", 0.0, "计提利息就是 借财务费用 贷应付利息"),
+    ("权益", "费用", 1.5, "财务费用贷记资本公积（股东借款利息）"),
+    ("采购", "非经常", 3.0, "采购发票里冒出营业外收支"),
+    ("存货", "非经常", 3.0, "存货凭证里冒出营业外收支"),
+    ("生产", "非经常", 3.0, "生产凭证里冒出营业外收支"),
+    ("销售", "非经常", 3.0, "销售凭证里冒出营业外收支"),
+    ("费用", "非经常", 3.0, "期间费用里冒出营业外收支"),
+    ("资产", "非经常", 0.5, "报废、处置：原值、折旧、清理一起走"),
+    ("债务筹资", "非经常", 0.5, "债务重组、捐赠"),
+    ("权益", "非经常", 0.5, "股东捐赠"),
+    ("资产", "债务筹资", 0.5, "融资租入、借款买设备"),
+    ("资产", "权益", 0.5, "股东投入资产"),
+    ("债务筹资", "权益", 0.5, "债转股"),
+)
 
-def _structural(borrow: str, lend: str) -> bool:
-    """这条边是不是记账规则本身就会造出来的。"""
-    if borrow == lend:
-        return True                      # 自环：同一科目借贷对冲，不是"两边"
-    if borrow in _CLOSING or lend in _CLOSING:
-        return True                      # 结转到本年利润/利润分配
-    if borrow in _COST and lend in _INVENTORY:
-        return True                      # 结转销售成本
-    if lend in _COST and borrow in _INVENTORY:
-        return True
-    return False
+RISK: Dict[str, Dict[str, float]] = {a: {b: 0.0 for b in GROUPS} for a in GROUPS}
+_covered = set()
+for _a, _b, _w, _why in _RISK_PAIRS:
+    RISK[_a][_b] = _w
+    RISK[_b][_a] = _w
+    _covered.add(frozenset((_a, _b)))
+del _a, _b, _w, _why
 
+# 组对风险必须**显式定义全**。默认值 0 有二义：是「确认这种跨组正常」，还是「忘了填」——
+# 分不清就会悄悄漏掉一组关系，而且漏掉的那组永远不会报出任何线索。
+_missing = [f"{a}–{b}" for i, a in enumerate(GROUPS) for b in GROUPS[i + 1:]
+            if frozenset((a, b)) not in _covered]
+if _missing:
+    raise ValueError(f"组对风险没定义全，缺 {len(_missing)} 组：{_missing}")
+del _covered, _missing
 
-def build_edges(rows: pd.DataFrame, mapping: Dict[str, str]) -> pd.DataFrame:
-    """对方科目行表 → 边表（借, 贷, 金额, 凭证号），**每张凭证每对科目一条**。
+# 样本量收缩的强度：k=5 时 2 张压到 0.29、5 张 0.50、16 张 0.76
+SMOOTH_K = 5.0
+# 排序截断：取寄生指数最高的这么多条**边**（不是线索），折叠后才是线索数。
+# 这是"看前几条"，不是判定阈值——没有"低于多少不报"这回事。
+TOP_EDGES = 10
 
-    一行只描述一个端点视角，所以同一条配对会被写两遍（「借 存货跌价准备 / 贷 管理
-    费用」两行都指向对方）。直接按行建边，一张凭证就会长出 A→B 和 B→A 各一条，
-    其中一条账上根本不存在。做法是三步：
+def build_matrix(rows: pd.DataFrame, mapping: Dict[str, str]) -> pd.DataFrame:
+    """明细行 → 科目 × 科目的连接矩阵（凭证数，无向，对称）。
 
-    1. 每行出一条边：借方行是 subj→对方，贷方行反过来；红字（负数）把方向翻过来，
-       金额保留符号。
-    2. 去掉"同一笔被写两遍"的重复（同一凭证、同一对、同一金额）。
-    3. 同一凭证同一对求和——蓝字入库 512 万 + 红字冲回 512 万，净额才是这张凭证
-       真正在这对科目之间发生的数。
-
-    为什么不用"净额法"（按科目先算净借额再配对）：过路科目会失效。一张凭证里
-    应付账款先收 6,690 又付 6,690，净额为 0，整张凭证的边会全部消失——实测那样
-    会漏掉 12% 的借方发生额。
-
-    **已知近似**：多借多贷（借 A / 贷 B、C）时两端各生成一次，边金额会比实际偏高
-    （实测全账合计比借方发生额多约 9%）。笔数与两端份额是准的，检测只看这两样，
-    所以不修；但报告里那个"金额"是上限、不是净值。
+    `rows` 只要有凭证号和一列一级科目就够；`contra_rows` 里的对方科目列不用——
+    同现关系由"同一张凭证里有哪些科目"直接得出，不需要先给每行指定一个对手。
     """
     v_col = mapping.get("voucher_no") or "凭证编号"
     s_col = mapping.get("subject") or "一级科目"
-    d_col = mapping.get("debit") or "借方金额"
-    c_col = mapping.get("credit") or "贷方金额"
+    for col, name in ((v_col, "凭证号"), (s_col, "一级科目")):
+        if col not in rows.columns:
+            raise ValueError(f"连接矩阵缺「{name}」列：{col}")
 
-    for need, name in ((v_col, "凭证号"), (s_col, "一级科目"), (d_col, "借方金额")):
-        if need not in rows.columns:
-            raise ValueError(f"对方科目行表缺「{name}」列：{need}")
-    if "对方科目-一级" not in rows.columns:
-        raise ValueError("对方科目行表缺「对方科目-一级」列")
+    work = pd.DataFrame({
+        "vid": rows[v_col].astype(str).str.strip(),
+        "subject": rows[s_col].astype(str).str.strip(),
+    })
+    work = work[(work["vid"] != "") & (work["subject"] != "")
+                & (~work["subject"].isin(["nan", "None"]))]
 
-    debit = pd.to_numeric(rows[d_col], errors="coerce").fillna(0.0)
-    credit = pd.to_numeric(rows.get(c_col), errors="coerce").fillna(0.0)
+    # 对角线是**自环**：同一张凭证里这个科目出现了不止一次（借一笔、贷一笔，
+    # 或者拆成好几行）。不是"含这个科目的凭证数"——那样对角线和行列合计会重复
+    # 计同一件事，归一化之后每个科目的分布都被自己的体量撑大。
+    appear = work.groupby(["vid", "subject"]).size()
+    loops = appear[appear >= 2].groupby(level=1).size().to_dict()
 
-    records: List[Dict[str, Any]] = []
-    for vid, subj, other, d, c in zip(rows[v_col].astype(str), rows[s_col].astype(str),
-                                      rows["对方科目-一级"].astype(str), debit, credit):
-        subj, other = subj.strip(), other.strip()
-        if not subj or not other or "nan" in (subj, other):
-            continue
-        amount = abs(float(d)) if abs(float(d)) > 0 else abs(float(c))
-        if amount <= 0:
-            continue
+    # 非对角：一张凭证内先对科目去重，两两配对，一张凭证只走一遍
+    pairs = work.drop_duplicates()
+    counts: Dict[tuple, int] = {}
+    for _vid, block in pairs.groupby("vid", sort=False):
+        subjects = sorted(block["subject"].tolist())
+        for left in range(len(subjects)):
+            for right in range(left, len(subjects)):
+                a, b = subjects[left], subjects[right]
+                if a != b:
+                    counts[(a, b)] = counts.get((a, b), 0) + 1
+                    counts[(b, a)] = counts.get((b, a), 0) + 1
+    for subject, value in loops.items():
+        counts[(subject, subject)] = value
 
-        # 本科目在这笔里算贷方吗？正数照列判断，红字把方向翻过来
-        # （借方的红字是贷方，贷方的红字是借方）。红字的方向反过来之后，
-        # 金额就取正——负号已经在"方向"里表达过一次了。
-        as_credit = float(c) > 0 or float(d) < 0
-        signed = amount
+    if not counts:
+        return pd.DataFrame()
 
-        parts = [part.strip() for part in other.split("、") if part.strip()]
-        if not parts:
-            continue
-        share = signed / len(parts)
-        for part in parts:
-            if part == subj:
-                continue
-            if as_credit:
-                records.append({"借": part, "贷": subj, "金额": share, "凭证号": vid})
-            else:
-                records.append({"借": subj, "贷": part, "金额": share, "凭证号": vid})
+    subjects = sorted({key[0] for key in counts} | {key[1] for key in counts})
+    matrix = pd.DataFrame(0, index=subjects, columns=subjects, dtype="int64")
+    for (a, b), value in counts.items():
+        matrix.loc[a, b] = value
+    # 按列和（= 行和）从大到小排，大科目在前；矩阵是对称的，排序不影响内容
+    order = matrix.sum(axis=0).sort_values(ascending=False).index.tolist()
+    return matrix.loc[order, order]
 
-    if not records:
-        return pd.DataFrame(columns=["借", "贷", "金额", "凭证号"])
 
-    frame = pd.DataFrame(records)
-    # 同一笔被两端各写了一遍：凭证 + 方向 + 金额绝对值相同就是同一条
-    frame["键"] = frame["金额"].abs().round(2)
-    frame = frame.drop_duplicates(["凭证号", "借", "贷", "键"])
-
-    grouped = (frame.groupby(["凭证号", "借", "贷"], sort=False)["金额"]
-               .sum().reset_index())
-    grouped["金额"] = grouped["金额"].abs()
-    grouped = grouped[grouped["金额"] > 0.005]
-
-    # 同一张凭证里 A→B 与 B→A 同时存在时，有两种可能：
-    #   · 正负两笔互相冲抵（暂估 500、红字冲回 480）→ 实际净额 20
-    #   · 两笔方向相反但各自独立的业务（收退款 1,015、付款 49,530）→ 都该留着
-    # 差别只在金额差多少：接近（<20%）的合并成净额，差得远的分开留。
-    merged: List[Dict[str, Any]] = []
-    grouped["小"] = [min(a, b) for a, b in zip(grouped["借"], grouped["贷"])]
-    grouped["大"] = [max(a, b) for a, b in zip(grouped["借"], grouped["贷"])]
-    for (_vid, low, high), block in grouped.groupby(["凭证号", "小", "大"], sort=False):
-        forward = block[block["借"] == low]["金额"].sum()
-        backward = block[block["借"] == high]["金额"].sum()
-        if forward > 0 and backward > 0 and abs(forward - backward) / max(forward, backward) < 0.2:
-            net = abs(forward - backward)
-            if net > 0.005:
-                merged.append({"借": low if forward > backward else high,
-                               "贷": high if forward > backward else low,
-                               "金额": net, "凭证号": _vid})
-            continue
-        for row in block.itertuples(index=False):
-            merged.append({"借": row.借, "贷": row.贷,
-                           "金额": row.金额, "凭证号": row.凭证号})
-
-    out = pd.DataFrame(merged, columns=["借", "贷", "金额", "凭证号"])
-    # 自环先剔：招行→建行这类内部账户互转，借和贷都是"银行存款"。它不是"两个科目
-    # 的关系"，进矩阵只会把银行存款的行合计撑大、把别的边的份额压小。
-    out = out[(out["借"] != out["贷"]) & (out["金额"] > 0.005)]
-    return out.reset_index(drop=True)
+def column_share(matrix: pd.DataFrame) -> pd.DataFrame:
+    """列归一化：`P(a|b)` = 与 b 连过的凭证里，有多少也连了 a。每列合计 1。"""
+    if matrix is None or matrix.empty:
+        return pd.DataFrame()
+    total = matrix.sum(axis=0).replace(0, 1)
+    return matrix.div(total, axis=1).astype(float)
 
 
 def _hhi(values: List[float]) -> float:
@@ -182,12 +250,6 @@ def _hhi(values: List[float]) -> float:
     if total <= 0:
         return 0.0
     return round(sum((v / total) ** 2 for v in values), 4)
-
-
-def vids_of(edges: pd.DataFrame, borrow: str, lend: str) -> List[str]:
-    """这条边落在哪些凭证上，按金额从大到小。"""
-    sub = edges[(edges["借"] == borrow) & (edges["贷"] == lend)]
-    return sub.sort_values("金额", ascending=False)["凭证号"].tolist()
 
 
 def _grid(rows: pd.DataFrame, mapping: Dict[str, str]) -> Dict[str, Any]:
@@ -235,86 +297,196 @@ def _grid(rows: pd.DataFrame, mapping: Dict[str, str]) -> Dict[str, Any]:
             "col_sum": _sums(col_sum), "row_sum": _sums(row_sum)}
 
 
-def detect(edges: pd.DataFrame, rows: Optional[pd.DataFrame] = None,
-           mapping: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """边表 → {leads, stats, matrix}。`rows` 给了就顺带算投入产出方阵。"""
-    if edges is None or edges.empty:
-        return {"leads": [], "stats": {"edges": 0, "pairs": 0}, "matrix": []}
+def _voucher_side(rows: pd.DataFrame, mapping: Dict[str, str]) -> Optional[pd.DataFrame]:
+    """明细行 → （凭证号, 科目）去重表。列名依次试 mapping、中文默认、清洗后的 vid/subject。"""
+    if rows is None or rows.empty:
+        return None
+    v_col = mapping.get("voucher_no") or ""
+    s_col = mapping.get("subject") or ""
+    for v, s in ((v_col, s_col), ("凭证编号", "一级科目"), ("vid", "subject")):
+        if v and s and v in rows.columns and s in rows.columns:
+            v_col, s_col = v, s
+            break
+    else:
+        return None
+    work = pd.DataFrame({
+        "vid": rows[v_col].astype(str).str.strip(),
+        "subject": rows[s_col].astype(str).str.strip(),
+    })
+    return work[(work["vid"] != "") & (work["subject"] != "")
+                & (~work["subject"].isin(["nan", "None"]))].drop_duplicates()
 
-    group = edges.groupby(["借", "贷"], sort=False)
-    table = group.agg(笔数=("金额", "size"), 金额=("金额", "sum"),
-                      最大单笔=("金额", "max")).reset_index()
 
-    row_total = table.groupby("借")["笔数"].sum().to_dict()
-    col_total = table.groupby("贷")["笔数"].sum().to_dict()
-    grand = float(table["笔数"].sum())
-    big = float(np.quantile(edges["金额"].to_numpy(), BIG_QUANTILE)) if len(edges) else 0.0
-    big = max(big, BIG_MIN)
+def _unmapped(subjects) -> List[str]:
+    return sorted({s for s in subjects if s not in GROUP})
 
-    table["σ_row"] = [count / max(row_total.get(base, 0), 1)
-                      for base, count in zip(table["借"], table["笔数"])]
-    table["σ_col"] = [count / max(col_total.get(base, 0), 1)
-                      for base, count in zip(table["贷"], table["笔数"])]
-    table["row_all"] = [row_total.get(base, 0) for base in table["借"]]
-    table["col_all"] = [col_total.get(base, 0) for base in table["贷"]]
 
-    out: List[Dict[str, Any]] = []
-    skipped_structural = 0
-    for item in table.itertuples(index=False):
-        if _structural(str(item.借), str(item.贷)):
-            skipped_structural += 1
-            continue
-        if float(item.最大单笔) < BIG_MIN or float(item.金额) < MIN_EDGE_AMOUNT:
-            continue
+def _voucher_side(rows: pd.DataFrame, mapping: Dict[str, str]) -> Optional[pd.DataFrame]:
+    """明细行 → （凭证号, 科目）去重表。列名依次试 mapping、中文默认、清洗后的 vid/subject。"""
+    if rows is None or rows.empty:
+        return None
+    v_col = mapping.get("voucher_no") or ""
+    s_col = mapping.get("subject") or ""
+    for v, sub in ((v_col, s_col), ("凭证编号", "一级科目"), ("vid", "subject")):
+        if v and sub and v in rows.columns and sub in rows.columns:
+            v_col, s_col = v, sub
+            break
+    else:
+        return None
+    work = pd.DataFrame({
+        "vid": rows[v_col].astype(str).str.strip(),
+        "subject": rows[s_col].astype(str).str.strip(),
+    })
+    return work[(work["vid"] != "") & (work["subject"] != "")
+                & (~work["subject"].isin(["nan", "None"]))].drop_duplicates()
 
-        count, row_all, col_all = int(item.笔数), int(item.row_all), int(item.col_all)
-        sigma_row, sigma_col = float(item.σ_row), float(item.σ_col)
 
-        # 唯一判据：对借方是罕见通道，对贷方却是主要来源。
-        # 两个条件缺一不可——只看前者会把所有一次性往来都算进来（借方对谁都很罕见），
-        # 只看后者会选出"某个科目的唯一用途"（那只是它本来的用途）。
-        if not (count <= RARE_MAX and sigma_row <= SIGMA_ROW
-                and row_all >= ACTIVE_MIN and sigma_col >= SIGMA_COL
-                and col_all <= COLD_MAX):
-            continue
+def detect(matrix: Optional[pd.DataFrame],
+           rows: Optional[pd.DataFrame] = None,
+           mapping: Optional[Dict[str, str]] = None,
+           side: Optional[pd.DataFrame] = None) -> Dict[str, Any]:
+    """连接矩阵 → 科目组合异常的线索；顺带把画像 2.4 的**科目流向矩阵**算出来。
 
-        priority = "高" if sigma_col >= 0.8 else "中"
-        out.append(lead_mod.lead(
-            layer=LAYER, kind="科目对孤立",
-            subject=f"{item.借} → {item.贷}",
-            evidence=(f"全年 {count} 笔、合计 {float(item.金额):,.2f}"
-                      f"（最大一笔 {float(item.最大单笔):,.2f}）。"
-                      f"对「{item.借}」是罕见通道：一年 {row_all:,} 笔里只占 {sigma_row:.2%}；"
-                      f"对「{item.贷}」却是主要来源：一年 {col_all} 笔里 {sigma_col:.0%} 走这里。"),
-            vouchers=vids_of(edges, item.借, item.贷),
-            count=count, amount=float(item.金额), priority=priority))
+    两张表没有关系，别混：
 
-    stats = {
-        "edges": int(len(table)),
-        "rows": int(len(edges)),
-        "subjects": int(table["借"].nunique()),
-        "big_threshold": round(big, 2),
-        "structural_skipped": skipped_structural,
-        # 常见边一起带走：报告要拿它当"常规长什么样"的对照，单独返回一个字段
-        # 会在阶段层被丢掉（那里只搬 stats）。
-        "matrix_preview": _top_matrix(table),
-    }
-    # 投入产出方阵：报告 2.4 的画像用它，只在 reports 里展示，不参与判定
+    · **连接矩阵**（`matrix`）服务于本层：无向、按凭证数、不记金额；
+    · **流向矩阵**（`_grid`）服务于画像 2.4：有向、按金额，回答"钱从哪个科目流到
+      哪个科目"，是给人看这份账长什么样的，不参与任何判定。
+    """
     grid = _grid(rows, mapping or {}) if rows is not None else {}
+    work = _voucher_side(side if side is not None else rows, mapping or {})
+
+    if matrix is None or matrix.empty:
+        stats: Dict[str, Any] = {"subjects": 0, "cells": 0, "connections": 0}
+        if grid:
+            stats["grid"] = grid
+        return {"leads": [], "stats": stats}
+
+    values = matrix.to_numpy()
+    names = list(matrix.index)
+    cells = int((values > 0).sum())
+    # 对角线是自环，不一定非零；拿 "cells - 科目数" 当非对角格数会把自环也算进去
+    diag_hits = int((np.diag(values) > 0).sum())
+    off = int(cells - diag_hits)
+    column_total = matrix.sum(axis=0)
+    share = column_share(matrix)
+    peak = share.max(axis=0)
+
+    stats: Dict[str, Any] = {
+        "subjects": int(len(names)),
+        "cells": cells,
+        "diagonal": diag_hits,
+        "off_diagonal": off,
+        "edges": off // 2,
+        "density": round((off / 2) / max(len(names) * (len(names) - 1) / 2, 1), 3),
+        "connections": int(values.sum()),
+        "column_total": int(column_total.sum()),
+        "peak": {name: round(float(peak[name]), 3) for name in names[:10]},
+        "top": [[name, f"{int(column_total[name]):,}", f"{peak[name]:.0%}"]
+                for name in names[:12]],
+        "groups": {g: sum(1 for n in names if GROUP.get(n) == g) for g in GROUPS},
+        "formula": "S = R × |M/d_i − M/d_j| × M/(M+k)，k={:g}".format(SMOOTH_K),
+    }
     if grid:
         stats["grid"] = grid
-    return {"leads": out, "stats": stats}
 
+    if work is None or work.empty:
+        stats["skipped"] = "没有凭证级明细，只出统计不出线索"
+        return {"leads": [], "stats": stats}
 
-def _top_matrix(table: pd.DataFrame, limit: int = 12) -> List[List[str]]:
-    """报告里的矩阵预览：按笔数取前若干条边，让人看到"常规长什么样"。
+    unmapped = sorted({s for s in work["subject"].unique() if s not in GROUP})
+    # d_i = 含该科目的凭证数。不是矩阵行和——行和会把多科目凭证重复计数
+    degree = work.groupby("subject")["vid"].nunique().to_dict()
 
-    矩阵不看常规就没有对照——只给异常边，读的人不知道这是不是正常。
-    """
-    # 自环与机械结转的边不进预览：它们在判定时已经被跳过，摆在"常规"里只会让人问
-    # "应付账款为什么对自己付款"。
-    clean = table[[not _structural(str(b), str(c)) for b, c in zip(table["借"], table["贷"])]]
-    top = clean.sort_values("笔数", ascending=False).head(limit)
-    return [[str(item.借), str(item.贷), f"{int(item.笔数):,}",
-             f"{item.σ_row:.1%}", f"{item.σ_col:.1%}"]
-            for item in top.itertuples(index=False)]
+    upper = np.triu_indices(len(names), 1)
+    counts = values[upper]
+    keep_mask = counts > 0
+    if not keep_mask.any():
+        stats["skipped"] = "矩阵里没有非对角连接"
+        return {"leads": [], "stats": stats}
+
+    left = np.array([names[i] for i in upper[0]])[keep_mask]
+    right = np.array([names[i] for i in upper[1]])[keep_mask]
+    n_edge = counts[keep_mask].astype(float)
+    # 两端至少有一边归过组才谈得上"跨组"
+    known = np.array([a in GROUP and b in GROUP for a, b in zip(left, right)])
+    left, right, n_edge = left[known], right[known], n_edge[known]
+    if len(n_edge) == 0:
+        stats["skipped"] = "所有科目都没有归组"
+        return {"leads": [], "stats": stats}
+
+    d_i = np.array([degree.get(s, 0) for s in left], dtype=float)
+    d_j = np.array([degree.get(s, 0) for s in right], dtype=float)
+    sh_i = n_edge / np.maximum(d_i, 1)
+    sh_j = n_edge / np.maximum(d_j, 1)
+    risk = np.array([RISK[GROUP[a]][GROUP[b]] for a, b in zip(left, right)])
+    # 形态分：这条边"多像寄生"，与 R 无关，落在 [0,1]
+    form = np.abs(sh_i - sh_j) * (n_edge / (n_edge + SMOOTH_K))
+    score = risk * form
+
+    frame = pd.DataFrame({"a": left, "b": right, "n": n_edge.astype(int),
+                          "ga": [GROUP[a] for a in left], "gb": [GROUP[b] for b in right],
+                          "dis": [degree.get(s, 0) for s in left],
+                          "djs": [degree.get(s, 0) for s in right],
+                          "shi": sh_i, "shj": sh_j, "risk": risk,
+                          "form": form, "score": score})
+    # S=0 的边不进候选：两端占比一样（说明它们本来就同一类），没有"谁寄生谁"
+    frame = frame[frame["score"] > 0]
+    if frame.empty:
+        stats["skipped"] = "没有一边寄生另一边的组合"
+        return {"leads": [], "stats": stats}
+    frame = frame.sort_values(["score", "n"], ascending=False).head(TOP_EDGES)
+
+    # 折叠：主角 = 占比高的那一端。同一批凭证会同时撞上几个科目/几个组，
+    # 不折叠的话「营业外收入」一件事会被报成四五条。
+    leads: List[Dict[str, Any]] = []
+    for host, block in frame.groupby(
+            frame.apply(lambda r: r["a"] if r["shi"] >= r["shj"] else r["b"], axis=1),
+            sort=False):
+        block = block.sort_values("score", ascending=False)
+        first = block.iloc[0]
+        host_share = max(first["shi"], first["shj"])
+        host_group = GROUP.get(host, "")
+        peers = []
+        for row in block.itertuples(index=False):
+            peer = row.b if row.a == host else row.a
+            if peer == host:
+                continue
+            peers.append((peer, int(row.n), GROUP.get(peer, ""), float(row.score)))
+        peers.sort(key=lambda x: -x[3])
+        # 主线索引取的对方组：折叠组里得分最高那条的另一端
+        main_group = peers[0][2] if peers else ""
+        # 分档看"形态分"，不看 S 的绝对值：S = R × 形态，而后两项都 ≤1，所以 S < R。
+        # 按 S 切 1.5 / 0.5，等于让 R 一个人决定谁能进"高"——R=1.0 的边（销售用了
+        # 应付账款那类）永远进不去。分档只看"多像寄生"，R 只做"够不够格"的门槛。
+        top_form = float(first["form"])
+        top_risk = float(first["risk"])
+        priority = ("高" if (top_risk >= 1.0 and top_form >= 0.5)
+                    else "中" if (top_risk >= 1.0 and top_form >= 0.3) else "低")
+
+        # 凭证：含主角、且至少含一个对方科目（"它跑到别人地盘上"的那些）
+        host_vids = set(work.loc[work["subject"] == host, "vid"])
+        vids: set = set()
+        for peer, _n, _g, _sc in peers:
+            vids |= host_vids & set(work.loc[work["subject"] == peer, "vid"])
+        vids = sorted(vids)
+
+        peer_text = "、".join(f"{p} {n} 张（{g}）" for p, n, g, _sc in peers[:6])
+        host_degree = int(degree.get(host, 0))
+        evidence = (
+            f"这个科目在矩阵里 {host_degree} 张凭证，其中 {round(host_share * host_degree)} 张"
+            f"（{host_share:.0%}）跟别的组一起出现：{peer_text}。"
+            + (f"归组「{host_group}」，但它在自己组里的凭证只占 {1 - host_share:.0%}。"
+               if host_share >= 0.5 else ""))
+
+        leads.append(lead_mod.lead(
+            layer=LAYER, kind=lead_mod.KIND_PAIR,
+            subject=f"{host} · 混进{main_group}" if main_group else f"{host} · 跨组",
+            vouchers=vids, count=len(vids), amount=0.0, priority=priority,
+            evidence=evidence, scope=[host]))
+
+    stats["edges_scored"] = int(len(frame))
+    stats["unmapped"] = unmapped
+    if unmapped:
+        stats["note"] = f"{len(unmapped)} 个科目未归组，不参与判定"
+    return {"leads": leads, "stats": stats}

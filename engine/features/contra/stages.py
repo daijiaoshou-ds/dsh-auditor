@@ -58,7 +58,12 @@ def run_analyze(ctx: Ctx) -> StageResult:
 
     facts = engine.stats(proc, patterns)
     ctx.save_json("patterns.json", {"patterns": patterns, "stats": facts})
-    ctx.log(f"  {facts['patterns']} 个复杂模式，{facts['review_candidates']} 个需要定案")
+    # 给 export 留一份现成的结论（它只要「每张凭证怎么拆」，跟复核结论无关）
+    engine.save_state(proc, ctx.out(engine.STATE_FILE))
+    bits = [f"{facts['patterns']} 个复杂模式，{facts['review_candidates']} 个需要定案"]
+    if facts.get("l1_collapsed"):
+        bits.append(f"{facts['l1_collapsed']} 张明细太宽、退回一级科目算")
+    ctx.log("  " + "；".join(bits))
     return StageResult(facts=facts)
 
 
@@ -123,9 +128,22 @@ def review_pattern(ctx: Ctx) -> ReviewRequest:
 # ============================================================================
 
 def run_export(ctx: Ctx) -> StageResult:
-    proc = engine.build(ctx.journal)
-    proc.process_all()
-    patterns = engine.solve(proc)          # 同时给 finalize 预热同模式的拓扑缓存
+    # analyze 算的「每张凭证怎么拆」只跟输入账有关，跟复核选了哪个方案无关，
+    # 所以这里直接把它存下的状态装回来，省掉重建 + 重跑分类 + 再穷举一遍
+    # （序时账1 实测 6.5s）。装不回来就走老路，结果一样，只是慢几秒。
+    proc = engine.load_state(ctx.journal, ctx.path("analyze", engine.STATE_FILE))
+    patterns = []
+    if proc is not None:
+        try:
+            patterns = (ctx.load_json("patterns.json", "analyze") or {}).get("patterns") or []
+        except FileNotFoundError:
+            patterns = []
+    if proc is None or not patterns:
+        proc = engine.build(ctx.journal)
+        proc.process_all()
+        patterns = engine.solve(proc)          # 同时给 finalize 预热同模式的拓扑缓存
+    else:
+        ctx.log(f"  复用分析阶段的结论：{len(patterns)} 个模式，免去重建与穷举")
 
     df, applied = engine.finalize(proc, patterns,
                                   ctx.decisions("review_pattern"), log=ctx.log)
@@ -149,6 +167,11 @@ def run_export(ctx: Ctx) -> StageResult:
         + (f"；对不上当前模式的结论 {len(applied['ignored'])} 条已忽略"
            if applied["ignored"] else ""),
     ]
+    l1_total = int(applied.get("l1_collapsed", 0)) + int(applied.get("l1_simple", 0))
+    if l1_total:
+        summary.append(
+            f"按一级科目算的凭证：{l1_total}（明细节点太宽，二级配对在账上就没有，"
+            + "只填一级）")
 
     return StageResult(
         artifacts={"result": written.paths.get("对方科目分析"),

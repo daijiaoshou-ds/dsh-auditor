@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""行为层：核算异常 —— 孤儿冲销。
+"""行为层：核算异常 —— 跨期冲销（行内也叫"孤儿冲销"：只有冲销、没有母体）。
 
 只看一件事：**本年有冲销，本年找不到被冲的那一笔**。
 
@@ -8,7 +8,7 @@
 - **闭环**：本年先有暂估、本年又冲掉。不管后面有没有实际计提/支付——链条再往下
   追是另一个层次的活（要合同、要付款流水），而"暂估 + 冲销都在本年"已经足以说明
   它对本年净影响为零，放过。
-- **孤儿冲销**：本年只有冲销，找遍全账没有等额的母体。这才是要问的：冲一笔不存在
+- **跨期冲销**（孤儿子集）：本期只有冲销，找遍全账没有等额的母体。这才是要问的：冲一笔不存在
   的分录，费用/收入就凭空变了。
 
 **不按摘要区分"是否明示冲销往年"**：摘要写了什么取决于制单人的习惯，同一件事
@@ -21,7 +21,7 @@
 1. 母体可能在**上一年**或别的系统（存货核算、固定资产），这份序时账里根本没有；
    所以"本年未找到"不等于"不存在"，线索说的是"值得翻一下上一年的账"。
 2. 只认**红字冲销**（同方向负数）与本方向相反的等额反向；部分冲销（只冲一半）
-   金额对不上，会落进孤儿——这是刻度问题，先把最干净的那批交出去。
+   金额对不上，会落进跨期冲销——这是刻度问题，先把最干净的那批交出去。
 """
 
 from __future__ import annotations
@@ -29,11 +29,12 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections import defaultdict
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
 from . import leads as lead_mod
+from . import materiality
 
 LAYER = "行为层"
 
@@ -47,9 +48,6 @@ TOL_REL = 0.001
 
 # 摘要里点名的往年凭证（"冲销2024.12.31 记-1096号凭证"）：只写进证据，不做判定
 PRIOR_REF = re.compile(r"(20\d{2})[年./-]\s*(\d{1,2})[月./-]?\s*(\d{1,2})?.*?记[-—]?\s*(\d+)")
-
-# 优先级：冲销金额进前 10% 算高
-HIGH_QUANTILE = 0.90
 
 
 def _split_lines(group: pd.DataFrame) -> Tuple[Dict[Tuple[str, str], float], Dict[Tuple[str, str], float]]:
@@ -94,8 +92,14 @@ def _prior_hint(summary: str) -> str:
     return f"摘要指向 {when} 记-{seq} 号（不在本年）"
 
 
-def detect(frame: pd.DataFrame) -> Dict[str, Any]:
-    """跑一遍孤儿冲销。返回 {leads, stats}。"""
+def detect(frame: pd.DataFrame,
+           level: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """跑一遍跨期冲销。返回 {leads, stats}。
+
+    低于重要性水平的**不删**，只标 `未达重要性水平`（表里记「是否超过」= 否）：12 万与
+    16 万之间的差别，不该决定一条孤儿冲销存不存在。stats 里同时给出 kept / below，
+    报告要说清"一共几条、几条够大"。
+    """
     if frame.empty:
         return {"leads": [], "stats": {"reversals": 0, "closed": 0, "orphan": 0}}
 
@@ -145,21 +149,25 @@ def detect(frame: pd.DataFrame) -> Dict[str, Any]:
             "lines": len(by_vid[vid]), "evidence": evidence,
         })
 
-    # 优先级按金额分档：冲销金额本身已经是"影响多大"的直接度量
-    amounts = sorted(item["amount"] for item in orphans)
-    cut = amounts[int(len(amounts) * HIGH_QUANTILE)] if amounts else 0.0
+    # 分档：冲销金额是"影响多大"的直接度量，3 倍重要性以上算高
+    level = level or materiality.level(frame)
+    threshold = float(level.get("amount") or 0.0)
+    high = float(level.get("high") or threshold * materiality.HIGH_MULTIPLE)
+    kept = [item for item in orphans if item["amount"] >= threshold]
 
     out: List[Dict[str, Any]] = []
     for item in sorted(orphans, key=lambda x: -x["amount"]):
+        below = item["amount"] < threshold
         out.append(lead_mod.lead(
-            layer=LAYER, kind="孤儿冲销",
+            layer=LAYER, kind=lead_mod.KIND_ORPHAN,
             subject=item["vid"],
             evidence=(item["evidence"]
                       + f"；涉及 {item['lines']} 行：{item['summary'][:40]}"),
             vouchers=[item["vid"]],
             count=1,
             amount=item["amount"],
-            priority="高" if item["amount"] >= cut and item["amount"] > 0 else "中",
+            priority=("高" if item["amount"] >= high else ("低" if below else "中")),
+            below=below,
         ))
 
     # 盲区写进统计：有负数金额但没有冲销关键词的凭证，本层看不到
@@ -173,7 +181,10 @@ def detect(frame: pd.DataFrame) -> Dict[str, Any]:
             "reversals": len(reversals),
             "closed": len(closed),
             "orphan": len(orphans),
+            "kept": len(kept),
+            "below": len(orphans) - len(kept),
             "orphan_amount": round(sum(item["amount"] for item in orphans), 2),
+            "materiality": level,
             "negative_without_keyword": len(blind),
         },
     }

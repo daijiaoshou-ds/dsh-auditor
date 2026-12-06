@@ -4,13 +4,74 @@ from collections import defaultdict
 from .algorithm import ExhaustiveSolver
 from .ss_normalizer import SSNormalizer
 
+# 一级科目已经是 1vN 的凭证，穷举只给这么点预算：它是探一下二级能不能撞上，
+# 不是真指望把 6×43 穷举完（节点级穷举对这类凭证必然超时）
+L1_PROBE_TIMEOUT = 0.5
+
+# 明细节点超过这个数，拓扑退回**一级科目**再算。
+#
+# 为什么是 7：穷举是按 2^n 枚举子集找配平的，节点一多就是指数爆炸。序时账3 的
+# 实测（311 个模式，单模式 2 秒预算）——最大节点 ≤7 时全部算得出来、合计不到
+# 1 秒；9 个节点开始出现超时；15 个以上一个都算不出来。7 是"还保险"与"别乱
+# 退回一级"之间最靠前的位置，8 也只多省 0.4 秒，不值得。
+#
+# 退回的是**拓扑**不是答案：一级科目上的 1vN 还是走简单分录，NvM 照样穷举、
+# 照样列待办给人定案，只是节点从「原材料-电子料 → 应付账款/宁波东立创芯」的
+# 几十个，变成「原材料 → 应付账款」的样子——二级那笔钱对应哪个供应商，
+# 凭证本身就没写，硬算也是猜。
+DETAIL_NODE_LIMIT = 7
+
+
+def l1_sides(node_map):
+    """这张凭证按**一级科目**看，借贷两侧各有哪些科目。
+
+    节点是「一级-二级」，月末汇总凭证的二级常是几十个供应商/客户。
+    归类看 `original_side`（原始借贷列），这样红字冲回的凭证也按账上的方向看。
+    """
+    debit, credit = set(), set()
+    for node in (node_map or {}).values():
+        name = str(node.get('subject') or '').split('-', 1)[0].strip()
+        if not name:
+            continue
+        (debit if node.get('original_side') == 'debit' else credit).add(name)
+    return debit, credit
+
+
+def l1_classification(node_map):
+    """一级科目上是不是 1v1/1vN —— 是就返回简单分录的分类，不是返回 None。
+
+    为什么按一级再判一次：节点级的「无解」大半不是数学上无解，而是二级节点太多
+    （「材料入库」6 个原材料 × 43 个供应商）把穷举撑爆。一级上它是「多借一贷」，
+    对方科目是确定的；二级那笔钱到底对应哪个供应商，凭证本身没写，算出来也是猜。
+    """
+    debit, credit = l1_sides(node_map)
+    if not debit or not credit:
+        return None
+    if len(debit) == 1 and len(credit) == 1:
+        return {'type': '1v1',
+                'debit_subj': next(iter(debit)), 'credit_subj': next(iter(credit))}
+    if len(debit) == 1:
+        return {'type': '1vN', 'single_side': 'debit', 'single_subj': next(iter(debit)),
+                'multi_subjs': sorted(credit)}
+    if len(credit) == 1:
+        return {'type': '1vN', 'single_side': 'credit', 'single_subj': next(iter(credit)),
+                'multi_subjs': sorted(debit)}
+    return None
+
+
 class ContraProcessor:
     def __init__(self):
         self.df = None
         self.mapping = {}
         self.complex_data_cache = {}
         self.meta_cache = {}
-        self.pattern_cache = {}  # {key_hash: [topo_A, topo_B]} 每pattern最多2个拓扑缓存 
+        self.pattern_cache = {}  # {key_hash: [topo_A, topo_B]} 每pattern最多2个拓扑缓存
+        # analyze 阶段已经耗过预算、仍然没解的模式（按模式名）：导出时别再跑一遍
+        self.known_unresolvable = set()
+        # 按一级科目给了确定答案的凭证数（不是"无解"，是一级上解得出、二级上不可判定）
+        self.l1_fallbacks = 0
+        # 因为明细节点太宽、拓扑退回一级科目算的凭证（见 DETAIL_NODE_LIMIT）
+        self.l1_collapsed = set()
 
     def load_data(self, file_path, mapping):
         self.mapping = mapping
@@ -54,7 +115,7 @@ class ContraProcessor:
     def process_all(self, stop_event=None):
         """
         v2.1: 先分类，再决定是否SS归一化
-        流程：聚合 → 分类 → 1v1/1vN直接跳过 → NvM做SS归一化+穷举
+        流程：聚合 → 分类 → 明细太宽先退回一级 → 1v1/1vN直接跳过 → NvM做SS归一化+穷举
         """
         self.complex_clusters = defaultdict(list)
         self.cluster_samples = {}
@@ -66,11 +127,15 @@ class ContraProcessor:
         processed_count = 0
         simple_count = 0
 
+        # 两侧科目集合与原始科目集合各一次算完，循环里只查表（别再逐行取 cell）
+        debit_sets, credit_sets = self._side_sets()
+        subj_sets = self.df.groupby('_uid')['_calc_subj'].agg(set).to_dict()
+
         for uid, group in grouped:
             if stop_event and stop_event.is_set(): break
 
             # 特殊分录检测（基于原始科目集合）
-            unique_subjs = set(group['_calc_subj'])
+            unique_subjs = subj_sets.get(uid, set())
             if any("本年利润" in s for s in unique_subjs):
                 processed_count += 1; simple_count += 1; continue
 
@@ -78,13 +143,22 @@ class ContraProcessor:
                 processed_count += 1; simple_count += 1; continue
 
             # === 轻量级分类（只做聚合+负数搬移，不做ID分配） ===
-            classification = self._classify_voucher(group)
+            classification = self._classify_voucher(
+                group, (debit_sets.get(uid, set()), credit_sets.get(uid, set())))
+
+            # 明细节点太宽（二级是几十个供应商/客户）：拓扑退回一级科目再算。
+            # 6 借 × 43 贷 在一级上是「原材料 → 应付账款」，穷举才跑得动。
+            if classification['type'] == 'NvM' and self._too_wide(classification):
+                group = self._collapse_l1(group)
+                classification = self._classify_voucher(group)
+                self.l1_collapsed.add(uid)
 
             if classification['type'] in ('1v1', '1vN'):
                 simple_count += 1
                 self.simple_vouchers[uid] = classification
             elif classification['type'] == 'NvM':
                 ss_result = SSNormalizer.normalize_voucher(group, uid)
+                ss_result['l1_collapsed'] = uid in self.l1_collapsed
                 self.ss_cache[uid] = ss_result
                 self._add_to_cluster_v2(uid, ss_result)
 
@@ -96,17 +170,65 @@ class ContraProcessor:
             "simple_solved": simple_count
         }
 
-    def _classify_voucher(self, group):
+    def _classify_voucher(self, group, sides=None):
         """
         轻量级凭证分类：按科目出现在借方列还是贷方列来计数。
         不管金额正负，只看科目在哪个列有非零金额。
 
         同科目出现在借方和贷方视为两个独立节点（聚合时已按方向分开），
         分类时不额外判定为NvM。
+
+        `sides` 是 (借方科目集合, 贷方科目集合)，由 `_side_sets()` 一次算好传进来；
+        不传就现算（逐行取 cell，慢，只有零星调用才走这条）。
         """
+        if sides is None:
+            debit_subjs, credit_subjs = self._voucher_sides(group)
+        else:
+            debit_subjs, credit_subjs = sides
+
+        n_debit = len(debit_subjs)
+        n_credit = len(credit_subjs)
+        # 两个计数带回去：调用方靠它判断"明细是不是宽到该退回一级"（见 _too_wide）
+        shape = {'n_debit': n_debit, 'n_credit': n_credit}
+
+        if n_debit == 0 and n_credit == 0:
+            return {'type': 'invalid', **shape}
+
+        # 全借全贷：全部科目挤在一侧 → NvM，统一走SS归一化
+        if n_debit == 0 or n_credit == 0:
+            return {'type': 'NvM', **shape}
+
+        if n_debit == 1 and n_credit == 1:
+            return {
+                'type': '1v1',
+                'debit_subj': list(debit_subjs)[0],
+                'credit_subj': list(credit_subjs)[0],
+                **shape,
+            }
+        elif n_debit == 1 and n_credit > 1:
+            return {
+                'type': '1vN',
+                'single_side': 'debit',
+                'single_subj': list(debit_subjs)[0],
+                'multi_subjs': list(credit_subjs),
+                **shape,
+            }
+        elif n_debit > 1 and n_credit == 1:
+            return {
+                'type': '1vN',
+                'single_side': 'credit',
+                'single_subj': list(credit_subjs)[0],
+                'multi_subjs': list(debit_subjs),
+                **shape,
+            }
+        else:
+            return {'type': 'NvM', **shape}
+
+    @staticmethod
+    def _voucher_sides(group):
+        """逐行取 cell 算两侧科目集合（老写法，给零星调用留的兜底）。"""
         debit_subjs = set()
         credit_subjs = set()
-
         for _, row in group.iterrows():
             subj = str(row['_calc_subj']).strip()
             d = float(row['_calc_debit']) if pd.notna(row['_calc_debit']) else 0.0
@@ -115,39 +237,36 @@ class ContraProcessor:
                 debit_subjs.add(subj)
             if abs(c) > 0.001:
                 credit_subjs.add(subj)
+        return debit_subjs, credit_subjs
 
-        n_debit = len(debit_subjs)
-        n_credit = len(credit_subjs)
+    def _side_sets(self):
+        """一次算出每张凭证两侧的科目集合：{uid: set}。
 
-        if n_debit == 0 and n_credit == 0:
-            return {'type': 'invalid'}
+        为什么不在循环里逐行取：`iterrows` 每行要造一个 Series，一万多张凭证
+        几十万行下来是 process_all 里最大的一笔开销（序时账1 实测占 56%）。
+        """
+        uid = self.df['_uid']
+        subj = self.df['_calc_subj'].astype(str).str.strip()
+        has_d = self.df['_calc_debit'].abs() > 0.001
+        has_c = self.df['_calc_credit'].abs() > 0.001
+        flat = pd.DataFrame({'uid': uid, 'subj': subj, 'd': has_d, 'c': has_c})
+        debit = flat[flat['d']].groupby('uid')['subj'].agg(set)
+        credit = flat[flat['c']].groupby('uid')['subj'].agg(set)
+        return debit.to_dict(), credit.to_dict()
 
-        # 全借全贷：全部科目挤在一侧 → NvM，统一走SS归一化
-        if n_debit == 0 or n_credit == 0:
-            return {'type': 'NvM'}
+    @staticmethod
+    def _too_wide(classification):
+        """明细节点宽不宽（宽就退回一级科目跑，见 DETAIL_NODE_LIMIT）。"""
+        return max(classification.get('n_debit', 0),
+                   classification.get('n_credit', 0)) > DETAIL_NODE_LIMIT
 
-        if n_debit == 1 and n_credit == 1:
-            return {
-                'type': '1v1',
-                'debit_subj': list(debit_subjs)[0],
-                'credit_subj': list(credit_subjs)[0],
-            }
-        elif n_debit == 1 and n_credit > 1:
-            return {
-                'type': '1vN',
-                'single_side': 'debit',
-                'single_subj': list(debit_subjs)[0],
-                'multi_subjs': list(credit_subjs),
-            }
-        elif n_debit > 1 and n_credit == 1:
-            return {
-                'type': '1vN',
-                'single_side': 'credit',
-                'single_subj': list(credit_subjs)[0],
-                'multi_subjs': list(debit_subjs),
-            }
-        else:
-            return {'type': 'NvM'}
+    @staticmethod
+    def _collapse_l1(group):
+        """把 `_calc_subj` 折到一级科目：行、金额、顺序都不动，只换拓扑粒度。"""
+        l1 = group.copy()
+        l1['_calc_subj'] = (l1['_calc_subj'].astype(str)
+                            .str.split('-', n=1).str[0].str.strip())
+        return l1
 
     def _add_to_cluster_v2(self, uid, ss_result):
         """
@@ -328,9 +447,19 @@ class ContraProcessor:
         processed = 0
         original_cols = [c for c in self.df.columns if not c.startswith('_')]
 
+        # 整表只摊一次：逐行取 cell 是导出阶段最贵的一项（序时账1 实测占四成）
+        self._rows_all = [tuple(r) for r in self.df.to_numpy()]
+        self._row_side_all = (
+            self.df['_calc_subj'].astype(str).str.strip().to_numpy(),
+            self.df['_calc_debit'].fillna(0.0).to_numpy(dtype=float),
+            self.df['_calc_credit'].fillna(0.0).to_numpy(dtype=float),
+        )
+        positions = grouped.indices          # {uid: 行号数组}
+
         for uid, group in grouped:
             processed += 1
             if processed % 100 == 0: log_callback(f"生成进度: {processed}/{total_groups}...")
+            self._row_pos = positions.get(uid)      # 本张凭证的行位置，供 _row_dicts 取
 
             # 特殊分录检测
             unique_subjs = set(group['_calc_subj'])
@@ -343,8 +472,15 @@ class ContraProcessor:
             # === v2.1: 从分类结果或SS缓存获取类型 ===
             classification = self.simple_vouchers.get(uid)
             if classification is not None:
-                # 简单分录：直接用分类结果求解
-                self._handle_simple_voucher(final_rows, uid, group, original_cols, classification)
+                # 简单分录：直接用分类结果求解。宽凭证的分类是在一级科目上算的，
+                # 行也得折到一级再套，否则 classification 里的科目名跟行对不上。
+                if uid in self.l1_collapsed:
+                    target = self._collapse_l1(group)
+                    subjects = target['_calc_subj'].astype(str).str.strip().tolist()
+                else:
+                    target, subjects = group, None
+                self._handle_simple_voucher(final_rows, uid, target, original_cols,
+                                            classification, subjects)
             else:
                 # NvM：走SS归一化+穷举
                 ss_result = self.ss_cache.get(uid)
@@ -362,6 +498,7 @@ class ContraProcessor:
                 custom_solution = custom_solutions.get(pattern_name) if custom_solutions else None
                 self._append_complex_rows_v2(final_rows, group, original_cols, uid, kb, solver, user_selection, custom_solution)
 
+        self._row_pos = None        # 循环结束就清掉，别让后面的零星调用用到旧位置
         df_final = pd.DataFrame(final_rows)
 
         # 拆分为对方科目-一级、对方科目-二级
@@ -397,8 +534,6 @@ class ContraProcessor:
         parts = contra.split('-', 1)
         return parts[1] if len(parts) > 1 else ''
 
-    def _copy_row_data(self, row, cols): return {c: row[c] for c in cols}
-    
     def _create_virtual_row(self, uid, cols, subj, debit_amt, credit_amt, contra):
         meta = self.meta_cache.get(uid, {})
         row = {}
@@ -418,19 +553,54 @@ class ContraProcessor:
         return row
 
     def _append_original_rows(self, final_rows, group, cols, contra_msg):
-        for _, row in group.iterrows():
-            new_row = self._copy_row_data(row, cols)
+        for new_row, _subj, _d, _c in self._row_dicts(group, cols):
             new_row["对方科目"] = contra_msg
             final_rows.append(new_row)
 
     def _append_closing_entry(self, final_rows, group, cols):
-        for _, row in group.iterrows():
-            new_row = self._copy_row_data(row, cols)
-            if abs(row['_calc_debit']) > 0.001 or abs(row['_calc_credit']) > 0.001:
+        for new_row, _subj, d, c in self._row_dicts(group, cols):
+            if abs(d) > 0.001 or abs(c) > 0.001:
                 new_row["对方科目"] = "本年利润"
             final_rows.append(new_row)
 
-    def _handle_simple_voucher(self, final_rows, uid, group, cols, classification):
+    def _row_dicts(self, group, cols, subj_list=None):
+        """把一张凭证摊成 [(行字典, 科目, 借方, 贷方), …]，下标就是行在凭证里的位置。
+
+        为什么不用 `iterrows()`：它每行都要造一个 Series，导出六万多行时这一项
+        占了四成时间（序时账1 实测）。也不先用 `group[cols]` 切列：那等于每张凭证
+        复制一份表，更慢。这里用 `finalize_report` 一次备好的整表数组，按位置取。
+        """
+        idx = getattr(self, "_row_pos", None)
+        vals_all = getattr(self, "_rows_all", None)
+        if idx is None or vals_all is None:          # 兜底：没走主循环（零星调用/自测）
+            pos = tuple(group.columns.get_loc(c) for c in cols)
+            subj = group['_calc_subj'].astype(str).str.strip().tolist()
+            debit = group['_calc_debit'].fillna(0.0).astype(float).tolist()
+            credit = group['_calc_credit'].fillna(0.0).astype(float).tolist()
+            values = group.itertuples(index=False, name=None)
+            return [({c: vals[i] for c, i in zip(cols, pos)}, s, d, c)
+                    for vals, s, d, c in zip(values, subj, debit, credit)]
+
+        pos = self._col_positions(cols)
+        subj_all, deb_all, cre_all = self._row_side_all
+        if subj_list is not None:
+            # 折叠到一级之后科目名变了：subj_list 是按凭证内行序给的，不能拿全表下标取
+            return [({c: vals_all[i][j] for c, j in zip(cols, pos)},
+                     subj_list[k], deb_all[i], cre_all[i]) for k, i in enumerate(idx)]
+        return [({c: vals_all[i][j] for c, j in zip(cols, pos)},
+                 subj_all[i], deb_all[i], cre_all[i]) for i in idx]
+
+    def _col_positions(self, cols):
+        key = tuple(cols)
+        cached = getattr(self, "_col_pos", None)
+        if cached and cached[0] == key:
+            return cached[1]
+        pos = tuple(self.df.columns.get_loc(c) for c in cols)
+        self._col_pos = (key, pos)
+        return pos
+
+    def _handle_simple_voucher(self, final_rows, uid, group, cols, classification,
+                               subj_list=None):
         """
         v2.3: 处理简单分录 (1v1, 1vN)
 
@@ -440,9 +610,7 @@ class ContraProcessor:
         if classification['type'] == '1v1':
             d_subj = classification['debit_subj']
             c_subj = classification['credit_subj']
-            for _, row in group.iterrows():
-                subj = str(row['_calc_subj']).strip()
-                new_row = self._copy_row_data(row, cols)
+            for new_row, subj, _d, _c in self._row_dicts(group, cols, subj_list):
                 if subj == d_subj:
                     new_row["对方科目"] = c_subj
                 elif subj == c_subj:
@@ -455,25 +623,17 @@ class ContraProcessor:
             multi_subjs = set(classification['multi_subjs'])
             multi_amounts = defaultdict(float)
 
-            for _, row in group.iterrows():
-                subj = str(row['_calc_subj']).strip()
-                new_row = self._copy_row_data(row, cols)
-
+            for new_row, subj, d, c in self._row_dicts(group, cols, subj_list):
                 if subj in multi_subjs:
                     # 科目重叠：单方侧的行跳过（由虚拟行替代）
                     if subj == single_subj:
                         if single_side == 'debit':
-                            d = float(row['_calc_debit']) if pd.notna(row['_calc_debit']) else 0.0
                             if abs(d) > 0.001: continue
                         else:
-                            c = float(row['_calc_credit']) if pd.notna(row['_calc_credit']) else 0.0
                             if abs(c) > 0.001: continue
 
                     new_row["对方科目"] = single_subj
-                    if single_side == 'debit':
-                        amt = float(row['_calc_credit']) if pd.notna(row['_calc_credit']) else 0.0
-                    else:
-                        amt = float(row['_calc_debit']) if pd.notna(row['_calc_debit']) else 0.0
+                    amt = c if single_side == 'debit' else d
                     if abs(amt) > 0.001:
                         multi_amounts[subj] += amt
                     final_rows.append(new_row)
@@ -499,6 +659,10 @@ class ContraProcessor:
         if not data:
             self._append_original_rows(final_rows, group, cols, "缓存丢失")
             return
+
+        # 宽凭证的 node_map 是一级科目建的，行也要折到一级才找得到对应的行
+        if data.get('l1_collapsed'):
+            group = self._collapse_l1(group)
 
         pattern_name = data.get('pattern_name', '')
         node_map = data.get('node_map', {})
@@ -548,10 +712,10 @@ class ContraProcessor:
                 else:
                     cached[1] = conn
 
-        group_rows = list(group.iterrows())
+        rows = self._row_dicts(group, cols)
 
         # 输出借方节点
-        self._output_node_side(final_rows, group_rows, cols, best_sol, node_map)
+        self._output_node_side(final_rows, rows, cols, best_sol, node_map)
 
         # 构建反向映射并输出贷方节点
         reverse_map = defaultdict(dict)
@@ -560,22 +724,39 @@ class ContraProcessor:
                 if abs(amt) > 0.001:
                     reverse_map[c_id][d_id] = amt
 
-        self._output_node_side(final_rows, group_rows, cols, reverse_map, node_map)
+        self._output_node_side(final_rows, rows, cols, reverse_map, node_map)
 
     def _run_exhaustive(self, data, final_rows, group, cols, kb, solver,
                         pattern_name, node_map, user_selection=None):
-        """穷举计算 + 奥卡姆剃刀筛选最优解"""
-        solutions, _ = solver.calculate_combinations(
-            data['debit_nodes'], data['credit_nodes'],
-            max_solutions=200, timeout=5.0, node_map=node_map
-        )
+        """穷举计算 + 奥卡姆剃刀筛选最优解。
+
+        「一级科目上已经是 1vN」的凭证只探 `L1_PROBE_TIMEOUT`：月末汇总凭证的
+        二级常是几十个供应商/客户（「材料入库」6 借 × 43 贷），节点级穷举注定超时；
+        而这种凭证的对方科目在一级上是确定的（应付账款），二级本来就不可判定。
+        """
+        l1 = l1_classification(node_map)
+        if pattern_name in self.known_unresolvable:
+            # analyze 阶段已经在这个模式上耗过预算且没解：这里再跑 5 秒只是把
+            # 同一件办不到的事再办一遍（26 个模式 × 5 秒 = 两分钟）
+            solutions, timed_out = [], True
+        else:
+            solutions, timed_out = solver.calculate_combinations(
+                data['debit_nodes'], data['credit_nodes'],
+                max_solutions=200,
+                timeout=L1_PROBE_TIMEOUT if l1 else 5.0,
+                node_map=node_map,
+            )
         if not solutions:
             n_d = len(data['debit_nodes'])
             n_c = len(data['credit_nodes'])
             if (n_d == 1 and n_c == 1) or (n_d == 1 and n_c > 1) or (n_d > 1 and n_c == 1):
                 self._handle_normalized_simple(final_rows, group, cols, data)
+            elif self._handle_l1_simple(final_rows, group, cols):
+                pass
             else:
-                self._append_original_rows(final_rows, group, cols, "需人工分析(无解)")
+                self._append_original_rows(
+                    final_rows, group, cols,
+                    "需人工分析(超时)" if timed_out else "需人工分析(无解)")
             return None
 
         ranked = kb.rank_solutions(solutions, pattern_name, node_map)
@@ -611,7 +792,7 @@ class ContraProcessor:
 
         return None
 
-    def _output_node_side(self, final_rows, group_rows, cols, mapping, node_map):
+    def _output_node_side(self, final_rows, rows, cols, mapping, node_map):
         """
         输出一侧的所有节点。
         mapping: {node_id: {contra_node_id: amount}}
@@ -632,8 +813,7 @@ class ContraProcessor:
                 contra_id, _ = connections[0]
                 contra_subj = node_map[contra_id]['subject']
                 for row_idx, row_amt in zip(node['row_indices'], node['row_amounts']):
-                    _, original_row = group_rows[row_idx]
-                    new_row = self._copy_row_data(original_row, cols)
+                    new_row = dict(rows[row_idx][0])
                     if original_side == 'debit':
                         new_row[self.mapping['debit']] = row_amt
                         new_row[self.mapping['credit']] = 0
@@ -655,8 +835,7 @@ class ContraProcessor:
                 for conn_idx, (contra_id, split_amt) in enumerate(connections):
                     contra_subj = node_map[contra_id]['subject']
                     template_idx = row_data[conn_idx][0] if conn_idx < len(row_data) else row_data[0][0]
-                    _, template_row = group_rows[template_idx]
-                    new_row = self._copy_row_data(template_row, cols)
+                    new_row = dict(rows[template_idx][0])
 
                     signed_amt = round(split_amt * sign, 2)
                     if original_side == 'debit':
@@ -668,6 +847,28 @@ class ContraProcessor:
 
                     new_row["对方科目"] = contra_subj
                     final_rows.append(new_row)
+
+    def _handle_l1_simple(self, final_rows, group, cols):
+        """按**一级科目**套简单分录 —— 兜底用。
+
+        主要的做法是 `process_all` 里按 `DETAIL_NODE_LIMIT` 主动退回一级
+        （宽凭证连拓扑都用一级算）；这里兜的是另一种：明细节点不多、但穷举仍然
+        没算出来的凭证，如果一级科目上是 1v1/1vN，就直接给一级答案。
+
+        分类从**行**上重算（不看 node_map）：净额为零的科目在归一化时会被丢成
+        没有节点，只看 node_map 会漏掉它那几行，对方科目就空着了。
+
+        Returns: 真的按一级答案落表了没有（一级上也是 NvM 就返回 False）。
+        """
+        l1 = self._collapse_l1(group)
+        classification = self._classify_voucher(l1)
+        if classification['type'] not in ('1v1', '1vN'):
+            return False
+        self.l1_fallbacks += 1
+        subjects = l1['_calc_subj'].astype(str).str.strip().tolist()
+        self._handle_simple_voucher(final_rows, l1['_uid'].iloc[0], l1, cols,
+                                    classification, subjects)
+        return True
 
     def _handle_normalized_simple(self, final_rows, group, cols, data):
         """
@@ -749,12 +950,10 @@ class ContraProcessor:
         """
         强制处理汇兑损益：非财务费用的对方全是财务费用
         """
-        for _, row in group.iterrows():
-            new_row = self._copy_row_data(row, cols)
-            subj = str(row['_calc_subj'])
+        for new_row, subj, d, c in self._row_dicts(group, cols):
             
             # 只有金额不为0的行才填对方科目
-            if abs(row['_calc_debit']) > 0.001 or abs(row['_calc_credit']) > 0.001:
+            if abs(d) > 0.001 or abs(c) > 0.001:
                 if "财务费用" in subj:
                     new_row["对方科目"] = "汇兑损益调整对象"
                 else:

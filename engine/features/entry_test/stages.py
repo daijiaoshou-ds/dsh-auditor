@@ -8,7 +8,13 @@
     profile    程序   第 1 步：画像（业务活动 + 集中度）
     detect     程序   第 2 步：分层检验（金额孤立 / 活动内科目 / 科目对 /
                        孤儿冲销）→ 线索；开跑前先按白名单剔掉机械凭证
-    export     程序   一份 HTML 报告 + 一份 Excel（原序时账 + 异常标记列）
+    review_leads AI   只复核两类关系线索（科目组合 / 活动科目）：是不是误报
+    export     程序   误报留在 03 表里标 AI复核后修改=是、最终异常=否，不另开一节
+
+为什么 AI 只复核两类：这两类判的是"关系"（科目出现在哪个活动、和谁配对），
+业务上正不正常要读摘要和分录；金额孤立 / 跨期冲销 / 现金收付判的是"数量"，
+是算出来的事实，AI 看不出"为什么跳"，也不该用它去补匹配器的洞。卡片里不放业务
+分类、置信度、群名——AI 只看凭证本身；桶错导致的误报它会自然拒掉，诊断归上游。
 
 为什么画像**必须**接上游：业务活动就是清洗判出来的业务桶。没有它，画像只剩
 "按一级科目统计"，那是科目余额表，不是"这份账在讲什么"。所以缺业务分类时直接
@@ -27,10 +33,11 @@ import pandas as pd
 
 import journal_io
 from core.ledger import expand_group_decisions, read_journal
-from jobflow.stage import Ctx, StageResult
+from jobflow.stage import Ctx, ReviewRequest, StageResult
 
 from . import activity, benford, cash, chains, detail, engine, fingerprint, integrity
-from . import leads, matrix, profile, report, whitewash
+from . import cards as cards_mod
+from . import leads, materiality, matrix, profile, report, report_model, tree, whitewash
 
 REQUIRES = engine.REQUIRES
 
@@ -116,22 +123,27 @@ def run_profile(ctx: Ctx) -> StageResult:
 # ④ detect（第 2 步）
 # ============================================================================
 
-def _contra_edges(ctx: Ctx, skip: set):
-    """上游「对方科目分析」的行表 → 边表。拿不到就返回 None（这一层不做）。"""
+def _contra_rows(ctx: Ctx, skip: set, side: pd.DataFrame):
+    """连接矩阵的原料。
+
+    两样东西分开取：
+    · **矩阵**只需要"凭证号 + 一级科目"，从 `side`（清洗后的凭证级明细）建，任何账
+      都建得出来；
+    · **画像 2.4 的流向矩阵**要"对方科目-一级"，只有上游「对方科目分析」跑过才有。
+
+    以前两样都从 contra_rows 取，于是没接对方科目分析的账连"科目组合异常"一起没了——
+    判据根本不需要那个列。
+    """
+    mapping = ctx.journal.schema.legacy()
+    table = matrix.build_matrix(side, {"voucher_no": "vid", "subject": "subject"})
+
     path = ctx.path("link", "contra_rows.parquet")
     if not path.exists():
-        return None, None, "没有上游对方科目行表（清洗那一棒没接「对方科目分析」）"
+        return None, table, "没有上游对方科目行表，2.4 流向矩阵不出"
     rows = pd.read_parquet(path)
     if skip:
         rows = rows[~rows["凭证编号"].astype(str).isin(skip)]
-    mapping = ctx.journal.schema.legacy()
-    edges = matrix.build_edges(rows, {
-        "voucher_no": mapping.get("voucher_no") or "凭证编号",
-        "subject": mapping.get("subject") or "一级科目",
-        "debit": mapping.get("debit") or "借方金额",
-        "credit": mapping.get("credit") or "贷方金额",
-    })
-    return rows, edges, ""
+    return rows, table, ""
 
 
 def run_detect(ctx: Ctx) -> StageResult:
@@ -145,6 +157,9 @@ def run_detect(ctx: Ctx) -> StageResult:
     的背景判断，归报告 1.2，不进异常清单、不标凭证行。
     """
     frame = engine.view(ctx.journal)
+    # 白名单之前留一份：期末结转凭证会被剔掉，而「利润从哪里来」那棵树要从
+    # 本年利润的结转行出发——它只能从原始视图取
+    raw = frame
     bucket_of = activity_of(ctx)
 
     # 白名单先剔：汇兑损益、结转期末损益、资金内部往来这类凭证的金额和科目组合
@@ -154,20 +169,30 @@ def run_detect(ctx: Ctx) -> StageResult:
     skip = {item["凭证号"] for item in white["vouchers"]}
     vouchers = engine.vouchers(frame)
 
+    # 重要性水平只算一次，各块共用：同一份账里三个模块各算一遍，只要有一处口径
+    # 不同（比如有人拿未剔白名单的 frame 算），报告的"门槛 X 万"就对不上。
+    lv = materiality.level(frame)
     runners = [("本福特", lambda: benford.detect(frame, bucket_of)),
-               ("金额孤立", lambda: fingerprint.detect(frame, vouchers)),
-               ("活动科目", lambda: activity.detect(frame, bucket_of)),
+               ("金额孤立", lambda: fingerprint.detect(frame, vouchers, bucket_of, lv)),
+               ("活动科目", lambda: activity.detect(frame, bucket_of, level=lv)),
                ("现金", lambda: cash.detect(frame)),
-               ("孤儿冲销", lambda: chains.detect(frame))]
+               ("孤儿冲销", lambda: chains.detect(frame, lv))]
 
     errors: Dict[str, str] = {}
-    rows, edges, why = _contra_edges(ctx, skip)
-    if edges is None:
-        errors["科目对"] = why
-        ctx.log(f"  科目对这一层没跑：{why}")
+    side = frame[["vid", "subject"]].copy()
+    rows, table, why = _contra_rows(ctx, skip, side)
+    if table is None or table.empty:
+        errors["科目对"] = "没有可用的科目连接"
     else:
         runners.insert(3, ("科目对", lambda: matrix.detect(
-            edges, rows, ctx.journal.schema.legacy())))
+            table, rows, ctx.journal.schema.legacy(), side)))
+
+    # 连接图谱不是异常层：它只出画像，leads 为空。没有对方科目行表时也跑——
+    # 「利润从哪里来」的第一层只需要期末结转凭证，不依赖上游。
+    runners.append(("连接图谱", lambda: tree.detect(
+        rows, ctx.journal.schema.legacy(), raw, bucket_of)))
+    if rows is None:
+        ctx.log(f"  2.4/2.5 缺对方科目行表：只出利润树的第一层（{why}）")
 
     found = []
     stats: Dict[str, Dict] = {}
@@ -184,11 +209,14 @@ def run_detect(ctx: Ctx) -> StageResult:
     doc = {"leads": ordered, "stats": stats, "errors": errors,
            "whitewash": white, "counts": _count_by_layer(ordered)}
     ctx.save_json("leads.json", doc)
+    below = sum(1 for item in ordered if item.get("未达重要性水平"))
     ctx.log(f"  线索：{len(ordered)} 条"
+            + (f"（其中 {below} 条未达重要性水平）" if below else "")
             + (f"（{len(errors)} 层未跑成）" if errors else "")
             + (f"；白名单放过 {white['count']} 张" if white["count"] else ""))
     return StageResult(facts={
         "leads": len(ordered),
+        "below": below,
         "by_layer": doc["counts"],
         "orphan_reversals": (stats.get("孤儿冲销") or {}).get("orphan", 0),
         # 用了上游对方科目的直接证据：任务详情里能看出这一层到底吃到了没有
@@ -206,6 +234,7 @@ def run_detect(ctx: Ctx) -> StageResult:
 
 
 def _count_by_layer(items) -> Dict[str, int]:
+    """按层计数。未达的也计入——它们在报告里与达标线索同表，不再单独报数。"""
     out: Dict[str, int] = {}
     for item in items:
         out[item["层"]] = out.get(item["层"], 0) + 1
@@ -213,25 +242,93 @@ def _count_by_layer(items) -> Dict[str, int]:
 
 
 # ============================================================================
-# ⑤ export
+# ⑤ review_leads（AI）
+# ============================================================================
+
+REVIEW_VALUES = ("误报", "保留")
+
+REVIEW_HELP = (
+    "只回答一个问题：这条线索是不是误报。\n"
+    "  · 业务上正常（例行结转、正常计提/调整、正常收付）→ 误报：报告里标\n"
+    "    「AI复核后修改=是」「最终异常凭证=否」，仍留在 03 表里，不删除\n"
+    "  · 不是误报 → 保留：最终异常按重要性水平判定\n"
+    "  · 拿不准 → 保留，note 以「疑似：」开头\n"
+    "队列是两类线索的全部，未达重要性水平的也送；重要性由程序标，不用你筛。\n"
+    "只看凭证本身（成员 + 样张）：不用管业务分类，不用改桶，不写审计程序。\n"
+    "整批处理完还有没判的 → journal submit <job> --empty --stage review_leads"
+    "（弃权 = 未复核，线索仍留在报告里）。"
+)
+
+
+def review_leads(ctx: Ctx) -> ReviewRequest:
+    """两类关系线索的复核面：科目组合异常、科目与业务活动不匹配。
+
+    **只把这两类交给 AI**：金额孤立 / 跨期冲销 / 现金收付是数量判断，程序直出。
+    这两类里**全部**线索都送，包括未达重要性水平的——AI 只判"是不是误报"，
+    重不重要由程序在报告里标。已交过结论的 key 不再出现；全交完自动结束。
+    """
+    doc = ctx.load_json("leads.json", "detect") or {}
+    frame = engine.view(ctx.journal)
+    cards = cards_mod.build(frame, doc.get("leads") or [],
+                            skip=ctx.decisions("review_leads"))
+    limit = ctx.max_review()
+    items = cards[:limit]
+    return ReviewRequest(
+        items=items,
+        value_enum=list(REVIEW_VALUES),
+        help=REVIEW_HELP,
+        key_name="线索",
+        truncated=len(cards) > len(items),
+    )
+
+
+# ============================================================================
+# ⑥ export
 # ============================================================================
 
 def run_export(ctx: Ctx) -> StageResult:
-    """写报告（HTML）与标记表（Excel）。
+    """一份 HTML。**不再出 Excel。**
 
-    两个文件的分工不是"正文与附件"：报告是**读**的（一屏一件事，图、结论、总览），
-    Excel 是**动手**的——它就是用户传进来的那份账，末尾多几列标记，筛选「是否异常」
-    就是全部问题凭证。把报告拆成六张汇总表塞进 Excel，等于把同一批结论印两遍，
-    而"一条线索一行"又跟账的行对不上，人还得在两张表之间找第几行。
+    AI 复核的结论在这里落地：**不另开一节**，全部线索（含误报）都进 03 表；
+    误报标「AI复核后修改=是」「最终异常凭证=否」，读者按列筛，不静默删除。
     """
     report_integrity = ctx.load_json("integrity.json", "integrity") or {}
     report_profile = ctx.load_json("profile.json", "profile") or {}
-    report_leads = ctx.load_json("leads.json", "detect") or {}
-    model = report.build(ctx.job.state, report_integrity, report_profile, report_leads)
+    raw_leads = ctx.load_json("leads.json", "detect") or {}
+
+    decisions = ctx.decisions("review_leads")
+    decision_doc = ctx.job.decision_doc("review_leads") or {}
+    notes = {str(key): str((value or {}).get("note") or "")
+             for key, value in (decision_doc.get("items") or {}).items()
+             if isinstance(value, dict)}
+    marked, _rejected, review_stats = cards_mod.apply(
+        raw_leads.get("leads") or [], decisions, notes)
+    report_leads = dict(raw_leads)
+    report_leads["leads"] = marked
+    report_leads["counts"] = _count_by_layer(marked)
+    review = dict(review_stats)
+
+    # 业务活动：报告里"业务活动"那列要它；拿不到就留空，不影响其余各列
+    try:
+        groups = activity.config()
+        biz = {vid: (act, activity.group_of(act, groups) or "")
+               for vid, act in activity_of(ctx).items()}
+    except Exception:
+        biz = {}
+
+    table = detail.leads_table(ctx.journal, report_leads, biz)
+    model = report_model.build(ctx.job.state, report_integrity, report_profile,
+                               report_leads, table, review=review)
 
     activities = report_profile.get("activities") or []
     top = activities[0] if activities else {}
     lead_items = report_leads.get("leads") or []
+    below_n = sum(1 for item in lead_items if item.get("未达重要性水平"))
+    final_items = [item for item in lead_items
+                   if not item.get("未达重要性水平")
+                   and str(item.get("复核") or "") != "误报"]
+    final_vouchers = len({str(vid) for item in final_items
+                          for vid in (item.get("凭证") or [])})
 
     stem = ctx.job.state["input"]["filename"].rsplit(".", 1)[0]
     out_dir = ctx.job.dir / "out" / "export"
@@ -239,13 +336,14 @@ def run_export(ctx: Ctx) -> StageResult:
     html_path = out_dir / f"{stem}_会计分录测试.html"
     html_path.write_text(report.to_html(model), encoding="utf-8")
 
-    xlsx_path = out_dir / f"{stem}_会计分录测试_标记.xlsx"
-    written = journal_io.write_sheets(
-        detail.build(ctx.journal, report_leads), xlsx_path, target="download",
-        # 几万行里挑"是否异常=是"，第一个动作就是筛选
-        autofilter=True)
-
     layers = report_leads.get("counts") or {}
+    review_line = (f"复核：AI 复核 {review_stats['reviewed']} 条"
+                   f"（改判 {review_stats['rejected']} / 保留 {review_stats['kept']}"
+                   + (f"，其中疑似 {review_stats['suspicious']}"
+                      if review_stats["suspicious"] else "")
+                   + f"）；程序直出 {review_stats['direct']} 条"
+                   + (f"；未复核 {review_stats['unreviewed']} 条"
+                      if review_stats["unreviewed"] else ""))
     summary = [
         f"完整性：{'通过' if report_integrity.get('ok') else
                    str(report_integrity.get('problems', 0)) + ' 项问题'}"
@@ -254,17 +352,15 @@ def run_export(ctx: Ctx) -> StageResult:
         + (f"，金额最大的是「{top.get('业务活动')}」（占 {top.get('金额占比')}）"
            if top else ""),
         (f"线索：{len(lead_items)} 条（" + "、".join(f"{k} {v}" for k, v in layers.items()) + "）"
+         + (f"，其中 {below_n} 条未达重要性水平" if below_n else "")
+         + f"；最终异常 {final_vouchers} 张凭证"
          if lead_items else "线索：三层都没发现"),
-        "报告：HTML + 标记表 Excel",
+        review_line,
+        f"异常线索表：{len(table):,} 行分录"
+        "（报告取样 200 行：最终异常优先、每张凭证最多 2 行；可导出全量）",
     ]
 
-    # 标记表只登记一次：xlsx 是一份文件（一张表），超行数退成 csv 时才一份一张
     artifacts = {"result": str(html_path)}
-    if written.fmt == "xlsx":
-        artifacts["detail"] = str(xlsx_path)
-    else:
-        for name, path in written.paths.items():
-            artifacts[f"detail:{name}"] = path
     return StageResult(
         artifacts=artifacts,
         facts={
@@ -274,9 +370,11 @@ def run_export(ctx: Ctx) -> StageResult:
             "problems": report_integrity.get("problems", 0),
             "warnings": report_integrity.get("warnings", 0),
             "leads": len(lead_items),
+            "below": below_n,
             "by_layer": layers,
-            # 标记表里有多少张凭证被标了：看一眼就知道那张表值不值得打开
+            # 有多少张凭证被标了：一眼看出问题落在多少张凭证上
             "flagged_vouchers": len({vid for item in lead_items for vid in item["凭证"]}),
+            "review": review_stats,
             "bytes": html_path.stat().st_size,
             "summary": summary,
             "files": artifacts,
