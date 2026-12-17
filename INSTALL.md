@@ -24,9 +24,10 @@ plugin_manager install_bundle  target=dsh-auditor
 
 装完在 DSH 里打开「审计工作台」页签。
 
-## 二、配环境（第一次，约 10–20 分钟）
+## 二、配环境（第一次，约 5–10 分钟）
 
-页签左上角「环境配置」里六步，从上到下点：
+页签左上角「环境配置」，点「一键安装」：按 解释器 → 虚拟环境 → 基础依赖 → 模型依赖 →
+模型文件 的顺序把缺的装完，可以先离开页面。也可以逐步点，每一步单独一个按钮。
 
 | 步骤 | 装什么 | 国内网络 |
 |---|---|---|
@@ -34,8 +35,7 @@ plugin_manager install_bundle  target=dsh-auditor
 | 虚拟环境 | `%LOCALAPPDATA%\dsh-auditor\venv`（**不在引擎目录里**，见第六节） | 本地，几秒 |
 | 基础依赖 | pandas / numpy / pyarrow / calamine / openpyxl | 默认阿里云源 |
 | 模型依赖（CPU） | torch CPU 轮子（约 122MB）+ transformers / modelscope | torch 官方源 + 交大镜像兜底 |
-| 模型文件 | hajishou-V2.0（约 2GB） | ModelScope 国内直下 |
-| 基座模型（BGE） | bge-large-zh（约 1.6GB） | ModelScope 优先（不预下的话，第一本账要静默等十几分钟） |
+| 模型文件 | hajishou-V2.0（约 622MB） | ModelScope 国内直下 |
 
 GPU 版不装也能用全部功能（推理是 CPU 跑得动的规模）；要显卡再在「模型依赖」里
 切成 CUDA 版（约 2.4GB）。
@@ -54,7 +54,7 @@ GPU 版不装也能用全部功能（推理是 CPU 跑得动的规模）；要�
 | 插件代码 | `<解压目录>` 或 pnpm 的包目录 | 升级时整个替换 |
 | 引擎代码 | `%LOCALAPPDATA%\dsh-auditor\engine` | 随插件版本同步，`.engine-version` 变了才覆盖 |
 | **venv** | `%LOCALAPPDATA%\dsh-auditor\venv` | 引擎的**兄弟目录**，不随插件升级 |
-| 模型 / BGE 缓存 | `engine\core\nn\_storage`、`engine\core\nn\models` | 大文件，不随升级重下 |
+| 模型文件 | `engine\core\nn\_storage` | 大文件，不随升级重下（`models` 只有重训才用） |
 | 任务与产物 | `engine\_storage_jobs` | 一份账一个目录 |
 
 升级（换 zip）：插件页卸载 → 覆盖解压到同一目录 → 重新添加 → 重启 DSH。
@@ -62,7 +62,7 @@ GPU 版不装也能用全部功能（推理是 CPU 跑得动的规模）；要�
 
 ## 五、装完发现环境页有红项，先看它说的那句话
 
-六步每一步都自带说明；红项分两种，处理方式完全不同：
+每一步都自带说明；红项分两种，处理方式完全不同：
 
 - **"没装"** —— 真缺，点对应按钮装。
 - **"探测失败（退出码 N）：……"** —— 解释器在，但跑不起来。括号里是它的原话，
@@ -70,7 +70,7 @@ GPU 版不装也能用全部功能（推理是 CPU 跑得动的规模）；要�
 
 ## 六、`failed to locate pyvenv.cfg`：venv 的位置被挡了
 
-症状：六步里第 1、2 步红，细节写着解释器读不到同目录的 `pyvenv.cfg`，可文件明明在。
+症状：第 1、2 步红，细节写着解释器读不到同目录的 `pyvenv.cfg`，可文件明明在。
 
 原因：venv 的启动器（`venv\Scripts\python.exe`）要读同目录的 `pyvenv.cfg`；当它躺在
 DSH 沙箱经手过的目录里（旧版本把 venv 建在 `engine\` 下），这一步会被挡住，而报错读起来

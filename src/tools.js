@@ -1,5 +1,10 @@
 /**
- * 8 个工具 —— agent 侧的 `journal` 命令（功能/建任务/看进度/翻待办/交结论/看结果/记经验）。
+ * 10 个 journal_* 工具 + 一个按需加载器 journal_load。
+ *
+ * 工具不直接全量注册到 DSH 根作用域：插件常驻的只有 journal_load，它只把指定
+ * 分组的工具注册进**调用者自己的 agent scope**。否则任何会话（包括根本不碰
+ * 审计的）每轮都背着 10 个完整 schema；同 Excel Use 的 xl_load，只是这里按
+ * intake / review / workflow 分组，复核和 AI 上传还会再省掉用不到的工具。
  *
  * 每个工具只做两件事：校验参数、调 `ops` 排版。真正的动作在 `lib/ops.js`，
  * M2 的页面路由会复用同一批函数（一个操作只实现一次）。
@@ -8,29 +13,128 @@
  * 只剩一行通用错误，而模型需要看到"表里没有这一列""取值不在 value_enum 里"
  * 这种能直接改的具体原因。
  */
-export function createTools(ops) {
+export function createTools(ops, intake) {
   return [
     textTool({
       name: 'journal_features',
-      description: '列出可用的账务功能（序时账清洗、现金流量表编写…）与每个功能的阶段链、必需字段。'
+      description: '列出可用的账务功能（序时账清洗、现金流量表编写…）、每类资料的必须字段，'
+        + '以及每个功能的阶段链与依赖（硬依赖没跑完不能开始）。'
         + '阶段里标「复核」的那一步会停下来等结论。',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     }, (args, agent) => ops.features(agent)),
 
     textTool({
       name: 'journal_inspect',
-      description: '读一份序时账，报列名、建议的字段映射、必需字段缺哪些。建任务前先看这个，'
-        + '确认后用 journal_start 的 mapping 传回。不加载模型。',
+      description: '读一份表，报列名、建议的字段映射、必须字段缺哪些。建工作区前先看这个，'
+        + '确认后用 journal_start 的 mapping 传回。不加载模型。'
+        + '必须字段是所有相关功能声明的并集（工作区门槛）：缺了建不出工作区。'
+        + '银行流水核对要两份表：把流水路径放在 bank 里，一次看两份，各自一套字段空间。',
       parameters: {
         type: 'object',
         properties: {
           file: { type: 'string', description: '序时账文件路径（绝对路径，或相对项目根）' },
-          feature: { type: 'string', description: '功能 id，决定必需字段；默认 cleaning' },
+          bank: {
+            type: 'string',
+            description: '银行流水文件路径；给了就同时看两份（流水用交易日期/交易方/收支两列那套字段）',
+          },
+          kind: {
+            type: 'string',
+            enum: ['ledger', 'bank', 'purchase'],
+            description: '资料类型：ledger 序时账 / bank 银行流水 / purchase 采购明细；'
+              + '它决定按哪套字段认列、必须字段是哪几个',
+          },
+          feature: {
+            type: 'string',
+            description: '功能 id：只给 feature 时，按它的主资料类型看表（省得自己记 kind）',
+          },
+          role: { type: 'string', description: 'kind 的老名字（同一个东西），留作兼容' },
+          sheet: {
+            type: 'string',
+            description: '读哪张表（多 sheet 工作簿）；不给自己找表头、读第一张',
+          },
+          header_row: {
+            type: 'integer',
+            description: '表头在第几行（0 基）；不给自己探。改完再读一遍就把这里的值传回来',
+          },
+          header_rows: {
+            type: 'integer',
+            description: '表头占几行（双层表头给 2，默认 1）',
+          },
         },
         required: ['file'],
         additionalProperties: false,
       },
     }, (args, agent) => ops.inspect(args, agent)),
+
+    textTool({
+      name: 'journal_intake_brief',
+      description: 'AI 上传批次的第一步：拿字段组、资料类型契约、字段目录、建议映射与历史沉淀。'
+        + '返回 JSON：kinds（每类资料要哪些必须/可选字段）、field_catalog、groups（每组的列、'
+        + '来源表、样例、warnings/notes、suggestions、历史命中）。sheets 里 header_row 是 0 基，'
+        + 'header_row_1based 是 Excel 行号（1 基），warnings 里的「第 N 行」也是 1 基。'
+        + 'suggestions 只给必须字段基本对得上的 kind（含 confidence / missing），其余在 '
+        + 'suggestions_omitted；mapping 可以指向保留合成列（不在 columns 里），'
+        + '依据见该 suggestion 的 synthetic 与 sources。拿到后可自由读批次目录里的原始文件'
+        + '（用任何工具），判断每组 kind 并配 mapping，然后用 journal_intake_submit 提交。'
+        + '只读，不改工作区。',
+      parameters: {
+        type: 'object',
+        properties: {
+          task: { type: 'string', description: '工作区 id（task_…）' },
+          batch: { type: 'string', description: 'AI 上传批次号（b_…）' },
+        },
+        required: ['task', 'batch'],
+        additionalProperties: false,
+      },
+    }, async (args, agent) => {
+      if (!intake) throw new Error('AI 上传模块未加载')
+      const value = await intake.brief(agent, args)
+      return JSON.stringify(value)
+    }),
+
+    textTool({
+      name: 'journal_intake_submit',
+      description: '提交 AI 上传批次的字段配置草稿（不是 journal_submit：不碰复核待办、'
+        + '不推进任何运行、不保存工作区）。groups 必须覆盖扫描出的全部 group_id，每组一条：'
+        + 'kind = ledger / bank / purchase / ignore，非 ignore 必须给 mapping（canonical 字段 → '
+        + '该组真实列名，或 brief suggestions 里的 synthetic 保留合成列，如 收入金额(折算)、'
+        + '账号(标题区)、对方名称(按方向)，来源见 suggestions[kind].sources；'
+        + '必须字段来自 brief 的 kinds[].fields.required）；ignore 不需要 mapping。'
+        + '校验通过只写草稿（status=proposed），等用户在页面点「加入工作区」；'
+        + '校验不过返回 {"ok":false,"rejected":[{group_id,field?,code,message,columns?,allowed_kinds?}]}，'
+        + '按错误改完再交。不改工作区、不写文件副本。',
+      parameters: {
+        type: 'object',
+        properties: {
+          task: { type: 'string', description: '工作区 id（task_…）' },
+          batch: { type: 'string', description: 'AI 上传批次号（b_…）' },
+          groups: {
+            type: 'array',
+            description: '每组的决定：必须覆盖扫描出的全部 group_id',
+            items: {
+              type: 'object',
+              properties: {
+                group_id: { type: 'string', description: 'brief 里的 group_id' },
+                kind: { type: 'string', description: 'ledger / bank / purchase / ignore' },
+                mapping: {
+                  type: 'object',
+                  description: 'canonical 字段 key → 该组真实列名，或 brief suggestions 列出的 synthetic 保留合成列（依据见 sources；ignore 可省）',
+                },
+                note: { type: 'string', description: '给用户看的一句说明，可选' },
+              },
+              required: ['group_id', 'kind'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['task', 'batch', 'groups'],
+        additionalProperties: false,
+      },
+    }, async (args, agent) => {
+      if (!intake) throw new Error('AI 上传模块未加载')
+      const value = await intake.submit(agent, args)
+      return JSON.stringify(value)
+    }),
 
     textTool({
       name: 'journal_start',
@@ -41,19 +145,34 @@ export function createTools(ops) {
         properties: {
           feature: { type: 'string', description: '功能 id（journal_features 列出的）' },
           file: { type: 'string', description: '序时账文件路径；给了 upstream 时可以不给' },
+          bank: {
+            type: ['string', 'array'],
+            items: { type: 'string' },
+            description: '银行流水文件路径，可传多份（多银行 / 同一银行多月）。银行流水这一层先跑 '
+              + 'bank_merge 合并成规范表，再跑 bank_match；核对没合并会直接报错',
+          },
           upstream: {
             type: 'string',
-            description: '接着哪个已完成任务的 job_id 跑，跳过读表与分类；给了就不必再给 file',
+            description: '接着哪个已完成任务的 job_id 跑（同任务的清洗/合并会自动接上，一般不用给）',
           },
           mapping: {
             type: 'object',
-            description: '字段映射，canonical 名 → 列名，例如 {"voucher_id":"凭证字号"}；来自 journal_inspect',
+            description: '序时账字段映射，canonical 名 → 列名，例如 {"voucher_id":"凭证字号"}；来自 journal_inspect',
+          },
+          bank_mapping: {
+            type: 'object',
+            description: '银行流水字段映射，例如 {"income":"收入金额"}；来自 journal_inspect 的流水那一段',
+          },
+          pairing: {
+            type: 'object',
+            description: '账号 → 明细科目，例如 {"755918593110503":"银行存款-招行755918593110503"}；'
+              + '只给自动配不上的账号，配上一次就进全局台账，下个月不用再给',
           },
           max_review: { type: 'integer', description: '每个复核阶段最多给多少条待办，默认 100' },
           task: {
             type: 'string',
-            description: '归属哪个任务（页面上的任务 id，task_…）。页面建任务时会给；'
-              + '不给自己单独跑，运行记录就不进任何任务',
+            description: '归属哪个工作区（页面上的 task_…）。页面起跑时会给；'
+              + '不给自己单独跑，运行记录就不进任何工作区',
           },
         },
         required: ['feature'],
@@ -155,6 +274,128 @@ export function createTools(ops) {
       },
     }, (args, agent) => ops.report(args, agent)),
   ]
+}
+
+/**
+ * 工具的按用途分组（组间可以有交集：journal_features、复核工具在 review 与
+ * workflow 都会出现；同一 agent 重复加载只登记一次）。
+ *
+ * intake 是 AI 上传专用的两个工具；review 是叫醒后的复核会话真正要用的那一组；
+ * workflow 是从读表/起功能一路干到复核、汇报的完整操作（不含 intake）。
+ */
+const TOOL_GROUPS = {
+  intake: ['journal_intake_brief', 'journal_intake_submit'],
+  review: [
+    'journal_next', 'journal_todos', 'journal_submit', 'journal_report',
+    'journal_lessons', 'journal_features',
+  ],
+  workflow: [
+    'journal_features', 'journal_inspect', 'journal_start', 'journal_next',
+    'journal_todos', 'journal_submit', 'journal_report', 'journal_lessons',
+  ],
+}
+
+/**
+ * 按需加载器。模仿 dsh-excel-use 的 xl_load / DSH MCP 的 on-demand：
+ *
+ * - 根上只注册 journal_load；
+ * - 调用后把该分组的工具注册到 exec.agent.ctx.tools（agent-local scope），
+ *   别的会话看不见；返回实际加载了哪些名字，不重复输出工具说明；
+ * - 同一 agent 重复调用/交叉加载不同分组都不会重复注册；
+ * - agent 销毁时 forget 清掉记录；插件卸载时 disposeAll 主动回收注册。
+ *
+ * 加载结果文本可能丢掉（模型没照做/会话重建），所以返回里明确提醒：工具仅在
+ * 当前会话有效，之后调用若报未知工具，再调 journal_load 即可。
+ */
+export function createToolLoader(ops, intake) {
+  const allTools = createTools(ops, intake)
+  const byName = new Map(allTools.map((tool) => [tool.name, tool]))
+  const groups = { ...TOOL_GROUPS, all: allTools.map((tool) => tool.name) }
+  const loaded = new Map()
+
+  function forget(agent) {
+    const state = loaded.get(agent)
+    if (!state) return
+    loaded.delete(agent)
+    for (const dispose of state.disposers) {
+      try { dispose() } catch { /* agent scope 可能已先回收 */ }
+    }
+  }
+
+  function disposeAll() {
+    for (const agent of [...loaded.keys()]) forget(agent)
+  }
+
+  const loader = textTool({
+    name: 'journal_load',
+    description: '会计分录工作台加载器：要把资料交给审计工作台配置（AI 上传）、读表起功能、'
+      + '看进度/待办、复核或汇报时，先调用本工具加载对应的 journal_* 工具。'
+      + '加载前其他 journal_* 工具不在工具列表里；工具只加载到当前会话。',
+    parameters: {
+      type: 'object',
+      properties: {
+        group: {
+          type: 'string',
+          enum: ['all', 'intake', 'review', 'workflow'],
+          description: '要加载哪一组，默认 all。'
+            + 'intake＝AI 上传字段方案（journal_intake_brief、journal_intake_submit）；'
+            + 'review＝复核会话（journal_next、journal_todos、journal_submit、journal_report、journal_lessons、journal_features）；'
+            + 'workflow＝从读表、起功能到复核汇报的完整操作（除 intake 外的 8 个）；'
+            + 'all＝全部 10 个。',
+        },
+      },
+      additionalProperties: false,
+    },
+  }, (args, agent) => {
+    const group = String(args.group || 'all')
+    if (!Object.prototype.hasOwnProperty.call(groups, group)) {
+      throw new Error(`未知分组 ${JSON.stringify(group)}；可选 all / intake / review / workflow。`)
+    }
+    if (!agent?.ctx?.tools || typeof agent.ctx.tools.register !== 'function') {
+      throw new Error('journal_load 需要在可注册工具的 DSH Agent 会话里调用')
+    }
+
+    let state = loaded.get(agent)
+    if (!state) {
+      state = { names: new Set(), disposers: [] }
+      loaded.set(agent, state)
+    }
+    const added = []
+    const present = []
+    const failed = []
+    for (const name of groups[group]) {
+      if (state.names.has(name)) {
+        present.push(name)
+        continue
+      }
+      try {
+        const dispose = agent.ctx.tools.register(byName.get(name))
+        if (typeof dispose === 'function') state.disposers.push(dispose)
+        state.names.add(name)
+        added.push(name)
+      } catch (error) {
+        failed.push(`${name}: ${String(error?.message || error)}`)
+      }
+    }
+    if (!added.length && !present.length) {
+      throw new Error(`未能加载任何工具：${failed.join('；')}`)
+    }
+
+    const lines = []
+    if (added.length) {
+      lines.push(`已加载到当前会话：${added.join(', ')}。下一步可直接调用这些工具。`)
+    }
+    if (present.length) {
+      lines.push(added.length
+        ? `此前已加载，可直接调用：${present.join(', ')}。`
+        : `这些工具此前已加载，可直接调用：${present.join(', ')}。`)
+    }
+    if (failed.length) lines.push(`以下工具未能加载：${failed.join('；')}`)
+    lines.push('工具只在当前会话有效；若后续调用报未知工具，再调用 journal_load 重新加载即可。')
+    return lines.join('\n')
+  })
+
+  return { loader, forget, disposeAll }
 }
 
 function textTool(definition, run) {

@@ -18,8 +18,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
-import pandas as pd
-
 if TYPE_CHECKING:                       # 避免循环 import（job → stage → job）
     from .job import Job
 
@@ -158,8 +156,23 @@ class Ctx:
 
     @property
     def source(self) -> Path:
-        """原件路径（job/source/<原文件名>）。"""
+        """主输入的原件路径（`job/source/<原文件名>`）。"""
         return self.job.source
+
+    def input(self, role: str | None = None) -> Path:
+        """某个角色的原件。银行流水核对的第二份文件从这里取。
+
+            ctx.input()           主输入（序时账）
+            ctx.input("bank")     银行流水
+        """
+        return self.job.input_path(role)
+
+    def inputs(self, role: str | None = None):
+        """`role` 给定时该角色的全部原件；不给时是 `{role: [Path, ...]}`。"""
+        if role:
+            return self.job.input_paths(role)
+        return {name: self.job.input_paths(name)
+                for name in self.job.input_roles_present()}
 
     # ── 产物读写 ──
     def out(self, name: str) -> Path:
@@ -179,6 +192,7 @@ class Ctx:
         return p.with_suffix(".parquet")
 
     def load(self, name: str, stage_id: Optional[str] = None) -> pd.DataFrame:
+        import pandas as pd
         p = self.path(stage_id or self.stage.id, name)
         if p.suffix != ".parquet":
             p = p.with_suffix(".parquet")

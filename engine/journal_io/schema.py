@@ -20,6 +20,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 import pandas as pd
 
 from .fields import FIELD_BY_KEY, FIELDS, FieldSpec, labels
+from .header import JOURNAL_WORDS
 
 # canonical → 上游历史键名（summary_cleaner / service / web 仍在用旧名）
 LEGACY_KEYS: Dict[str, str] = {
@@ -55,6 +56,10 @@ class JournalSchema:
     source: str = ""
     unmapped: Tuple[str, ...] = ()          # 没被任何字段认领的列
     derived: Tuple[str, ...] = ()           # 由程序折算出来的列（写回时丢掉）
+    sheet: str = ""                         # 读的是哪张 sheet（空 = 第一张）
+    header_row: int = 0                     # 表头在第几行（0 基）
+    header_rows: int = 1                    # 表头占几行（双层表头给 2）
+    header_confident: bool = True           # 自动探测有没有把握
 
     # ── 查询 ──
     def get(self, key: str) -> str:
@@ -82,12 +87,30 @@ class JournalSchema:
         }
 
 
+# 表头行探测用的词表：字段别名（账 / 采购里各种叫法都在这里）+ 几个账务专有词。
+# 算法与银行流水那份共用（`journal_io.header.detect_header_row`），只是词表不同；
+# 手写两份词表迟早漏词（采购的「数量 / 单价」就漏过），所以从字段表并出来。
+HEADER_WORDS: Tuple[str, ...] = tuple(JOURNAL_WORDS) + tuple(
+    alias for field in FIELDS for alias in field.aliases)
+
+
+
 # ============================================================================
 # 识别
 # ============================================================================
 
 def detect(columns: Sequence[str]) -> Dict[str, str]:
     """列名 → canonical 字段。返回只含**认出来**的字段。"""
+    return detect_with(columns, FIELDS)
+
+
+def detect_with(columns: Sequence[str],
+                fields: Sequence[FieldSpec]) -> Dict[str, str]:
+    """同 `detect`，但字段空间由调用方给（银行流水用自己那份 `BANK_FIELDS`）。
+
+    识别算法只有一套：认列这件事分家过一次（四个地方各写一套别名表），
+    结果同一份表在不同功能里认成不同的列。字段表可以有多份，算法不许。
+    """
     cols = [str(c).strip() for c in columns]
     mapping: Dict[str, str] = {}
     taken: Dict[str, str] = {}          # 列名 → 字段
@@ -95,8 +118,8 @@ def detect(columns: Sequence[str]) -> Dict[str, str]:
     def free_field(spec: FieldSpec) -> bool:
         return spec.key not in mapping
 
-    # ① 精确匹配（优先级 = FIELDS 的定义顺序）
-    for spec in FIELDS:
+    # ① 精确匹配（优先级 = 字段表的定义顺序）
+    for spec in fields:
         if not spec.exact:
             continue
         for col in cols:
@@ -106,9 +129,24 @@ def detect(columns: Sequence[str]) -> Dict[str, str]:
                 mapping[spec.key] = col
                 taken[col] = spec.key
 
+    # ①.5 别名整字相等：列名整字等于某个别名时先认它，再走子串。
+    # 例：流水表同时有「交易日」和「交易时间」，按子串是"别名越长越优先"，
+    # 「交易时间」会把日期字段抢走（它只有时分秒）；整字相等这一层让
+    # 「交易日」先落位。子串匹配的"越长越可信"仍然保留在 ②。
+    for spec in fields:
+        if not free_field(spec):
+            continue
+        for alias in spec.aliases:
+            hit = next((col for col in cols
+                        if col == alias and col not in taken), "")
+            if hit:
+                mapping[spec.key] = hit
+                taken[hit] = spec.key
+                break
+
     # ② 子串匹配：别名越长越可信；同长度按别名列表顺序；再按列顺序
     cands: List[Tuple[int, int, int, FieldSpec, str]] = []
-    for spec in FIELDS:
+    for spec in fields:
         for alias_idx, alias in enumerate(spec.aliases):
             for col_idx, col in enumerate(cols):
                 if col in taken:
@@ -155,7 +193,9 @@ def validate(mapping: Dict[str, str], requires: Iterable[str]) -> Tuple[bool, Li
     return (not miss), labels(miss)
 
 
-def build_schema(df: pd.DataFrame, engine: str = "", source: str = "") -> JournalSchema:
+def build_schema(df: pd.DataFrame, engine: str = "", source: str = "",
+                 *, sheet: str = "", header_row: int = 0, header_rows: int = 1,
+                 header_confident: bool = True) -> JournalSchema:
     mapping = detect(list(df.columns))
     used = set(mapping.values())
     return JournalSchema(
@@ -164,6 +204,10 @@ def build_schema(df: pd.DataFrame, engine: str = "", source: str = "") -> Journa
         engine=engine,
         source=source,
         unmapped=tuple(str(c) for c in df.columns if c not in used),
+        sheet=sheet,
+        header_row=header_row,
+        header_rows=header_rows,
+        header_confident=header_confident,
     )
 
 

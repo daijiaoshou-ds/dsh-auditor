@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 
 /** 页面用的一条 JSON 路由。前缀取长一点的固定串，撞不上 SPA 的 fallback。 */
@@ -6,6 +6,17 @@ const ROUTE = '/plugin/journal'
 
 /** 上传上限：一份全年序时账也就 50~80MB，128MB 够用。 */
 const MAX_UPLOAD = 128 * 1024 * 1024
+
+/**
+ * 上传批次的保质期。
+ *
+ * 正常路径是「传完 → 保存工作区」，`/tasks` 保存成功后按路径把批次删掉（见
+ * `cleanupUpload`）；删工作区也会连 `<ws>/uploads/` 一起删。剩下一类没人负责：
+ * 传了文件却没保存就关页面 / 换工作区 / 点「清空」——同一个工作区反复试几轮
+ * 就会攒下几十份原件的副本（2026-12-14 实测：一个工作区 4 轮 × 21 份）。
+ * 所以上传、清空、删除三处都主动收一遍，另外给个 24 小时的兜底。
+ */
+const UPLOAD_TTL_MS = 24 * 60 * 60 * 1000
 
 const MIME = {
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -31,12 +42,12 @@ const MIME = {
  * 中间那一层逻辑不用写两遍。
  *
  * 安全边界只有一条：**不信任浏览器传来的路径**。下载只认 `state.json` 里登记过的
- * 产物（`resolveDownload`），上传只写进 `_storage_jobs/.incoming/`。
+ * 产物（`resolveDownload`），上传只写进当前工作区的 `<ws>/uploads/`。
  */
-export function registerRoutes(ctx, { ops, settings, env, tasks, preview }) {
+export function registerRoutes(ctx, { ops, settings, env, tasks, preview, intake }) {
   const server = ctx.get('webServer')
   if (!server || typeof server.register !== 'function') return () => {}
-  const deps = { ops, settings, env, tasks, preview }
+  const deps = { ops, settings, env, tasks, preview, intake }
   return server.register({
     kind: 'prefix',
     path: ROUTE,
@@ -84,7 +95,7 @@ async function toNode(res, response) {
   res.end(body)
 }
 
-async function handle(ctx, { ops, settings, env, tasks, preview }, request) {
+async function handle(ctx, { ops, settings, env, tasks, preview, intake }, request) {
   const url = new URL(request.url, 'http://dsh.local')
   const route = url.pathname.slice(ROUTE.length).replace(/\/+$/, '') || '/'
   const method = (request.method || 'GET').toUpperCase()
@@ -99,7 +110,12 @@ async function handle(ctx, { ops, settings, env, tasks, preview }, request) {
     }
 
     if (method === 'GET' && route === '/job') {
-      return json({ ok: true, job: await ops.jobView({ job_id: param(url, 'id') }, agent) })
+      return json({
+        ok: true,
+        job: await ops.jobView({
+          job_id: param(url, 'id'), feature: param(url, 'feature'),
+        }, agent),
+      })
     }
 
     if (method === 'GET' && route === '/review') {
@@ -114,9 +130,10 @@ async function handle(ctx, { ops, settings, env, tasks, preview }, request) {
     }
 
     if (method === 'GET' && route === '/features') {
-      // domains 是纯数据（不拉 torch）：页面靠它建分组标题和"新建任务"的入口
+      // kinds 是纯数据（不拉 torch）：页面靠它建"这批是什么"的选择器、
+      // 配置页的必须/可选字段（字段门槛 = 所有功能声明的并集）
       const manifest = await ops.featuresRaw(agent)
-      return json({ ok: true, features: manifest.features || [], domains: manifest.domains || [] })
+      return json({ ok: true, features: manifest.features || [], kinds: manifest.kinds || [] })
     }
 
     // ── 任务（账 + 它名下的运行记录）──
@@ -136,6 +153,18 @@ async function handle(ctx, { ops, settings, env, tasks, preview }, request) {
       const task = id ? env.task(id) : env.latest()
       if (id && !task) return json({ ok: false, error: '找不到这个安装任务' }, 404)
       return json({ ok: true, task })
+    }
+
+    // ── AI 上传批次（草稿只写 uploads/<batch>/.intake.json）──
+    if (method === 'GET' && route === '/intake/state') {
+      const state = await intake.state(agent, {
+        task: param(url, 'task'), batch: param(url, 'batch'),
+      })
+      return json({ ok: true, state })
+    }
+    if (method === 'GET' && route === '/intake/pending') {
+      const list = await intake.pending(agent, { task: param(url, 'task') })
+      return json({ ok: true, pending: list })
     }
 
     if (method === 'GET' && route === '/download') {
@@ -174,7 +203,7 @@ async function handle(ctx, { ops, settings, env, tasks, preview }, request) {
 
     // 上传的 body 是文件字节，不能当 JSON 解析：先分流再读体
     if (method === 'POST' && route === '/upload') {
-      return json(await upload(request, settings, url, agent))
+      return json(await upload(request, settings, url, agent, intake))
     }
 
     if (method === 'POST') {
@@ -184,9 +213,38 @@ async function handle(ctx, { ops, settings, env, tasks, preview }, request) {
       if (route === '/inspect') {
         return json({ ok: true, inspect: await ops.inspectRaw(payload, who) })
       }
+      // 加资料：先扫全部 Sheet / 按完整列名分组，再按组选类型、出映射。
+      // 都不读整张表：scan 只看表头区，map 是列名的纯函数。
+      if (route === '/scan') {
+        return json({ ok: true, scan: await ops.scanRaw(payload, who) })
+      }
+      if (route === '/map') {
+        return json({ ok: true, map: await ops.mapRaw(payload, who) })
+      }
+      if (route === '/rescan') {
+        const file = payload.file || (Array.isArray(payload.files) ? payload.files[0] : '')
+        const name = payload.name || String(file || '').split(/[\\/]/).pop()
+        const overrides = (payload.overrides && typeof payload.overrides === 'object')
+          ? { ...payload.overrides } : {}
+        if (file && payload.sheet !== undefined && payload.header_row !== undefined) {
+          const entry = { header_row: Number(payload.header_row) }
+          if (payload.header_rows && Number(payload.header_rows) > 1) {
+            entry.header_rows = Number(payload.header_rows)
+          }
+          overrides[`${name}!${payload.sheet}`] = entry
+        }
+        return json({ ok: true, scan: await ops.scanRaw({
+          files: file ? [{ path: file, name }] : payload.files,
+          overrides,
+        }, who) })
+      }
       if (route === '/start') {
         const value = await ops.startRaw(payload, who)
-        await cleanupIncoming(payload.file, settings, who)
+        // 从工作区起跑时 inputPaths 是工作区 files/，不是 uploads/；
+        // 这里调一次只是兼容老请求里带的临时路径。
+        for (const path of inputPaths(payload)) {
+          await cleanupUpload(path, settings, who)
+        }
         return json({ ok: true, job_id: value.job_id, input: value.input })
       }
       if (route === '/decide') {
@@ -209,15 +267,35 @@ async function handle(ctx, { ops, settings, env, tasks, preview }, request) {
         return json({ ok: true, cancelled: env.cancel(payload.id) })
       }
       if (route === '/tasks') {
-        // save 已经把原件复制进任务目录了，上传的临时文件从这里起就没用了。
-        // 只在 /start 里清过是不对的：从任务起跑时 file 是任务目录里的那份，
-        // 永远走不到清理，于是每建一个任务就在 .incoming 里留一份整账。
+        // save 已经把原件复制进工作区 files/ 了，uploads/ 下的临时文件
+        // 从这里起就没用了。清理失败不影响保存结果。
         const task = await tasks.save(who, payload)
-        await cleanupIncoming(payload.file, settings, who)
+        for (const path of inputPaths(payload)) {
+          await cleanupUpload(path, settings, who)
+        }
         return json({ ok: true, task })
+      }
+      if (route === '/tasks/config') {
+        // 改已加入资料的字段配置（只改已有的 kind/mapping；失败回滚，不写半改）
+        return json({ ok: true, task: await tasks.configure(who, payload) })
+      }
+      if (route === '/intake/open') {
+        return json({ ok: true, ...(await intake.open(who, payload)) })
+      }
+      if (route === '/intake/scan') {
+        return json({ ok: true, state: await intake.scan(who, payload) })
+      }
+      if (route === '/intake/ask') {
+        return json({ ok: true, ...(await intake.ask(who, payload)) })
+      }
+      if (route === '/intake/cancel') {
+        return json({ ok: true, ...(await intake.cancel(who, payload)) })
       }
       if (route === '/tasks/delete') {
         return json({ ok: true, removed: await tasks.remove(who, payload.id) })
+      }
+      if (route === '/uploads/clear') {
+        return json({ ok: true, removed: await clearUploads(settings, who, payload.id) })
       }
       if (route === '/tasks/trash/purge') {
         return json({ ok: true, purged: await tasks.purgeTrash(who) })
@@ -237,16 +315,34 @@ async function handle(ctx, { ops, settings, env, tasks, preview }, request) {
   }
 }
 
-async function upload(request, settings, url, agent) {
+async function upload(request, settings, url, agent, intake) {
   const raw = basename(param(url, 'name') || 'upload.xlsx')
+  const taskId = String(param(url, 'task') || '').trim()
+  if (!/^task_[a-z0-9_]+$/.test(taskId)) {
+    throw new Error('上传前先建工作区：缺少 task=task_…')
+  }
   const data = Buffer.from(await request.arrayBuffer())
   if (!data.length) throw new Error('文件是空的')
   if (data.length > MAX_UPLOAD) throw new Error('文件超过 128MB，改用"本机路径"建任务')
 
-  // 每份上传一个子目录，**文件名保持原样**：`Job.create` 会把源文件按原名复制进
-  // 任务目录，导出产物也叫 `<原名>_业务分类.xlsx`。要是这里加时间戳前缀，
-  // 用户下载到的就是 `1794478443002_序时账1_业务分类.xlsx`。
-  const dir = join(await incomingDir(settings, agent), String(Date.now()))
+  const repo = await settings.repoFor(agent)
+  const workspace = join(settings.jobsFor(repo), '.tasks', taskId)
+  if (!existsSync(join(workspace, 'task.json'))) {
+    throw new Error(`工作区 ${taskId} 不存在`)
+  }
+  // 这一步之前试过又放弃的批次，先扫掉再落新文件
+  sweepUploads(workspace)
+
+  // AI 上传批次：写进 `<ws>/uploads/<batch>/`（带草稿的目录），不走时间戳目录
+  const batch = String(url.searchParams.get('batch') || '').trim()
+  if (batch) {
+    return intake.saveUpload(workspace, batch, raw, data)
+  }
+
+  // 每份上传一个子目录，**文件名保持原样**：保存工作区时按原名复制进 files/，
+  // 导出产物也叫 `<原名>_业务分类.xlsx`。这里不能加时间戳前缀，否则下载到的
+  // 会是 `1794478443002_序时账1_业务分类.xlsx`。
+  const dir = join(workspace, 'uploads', String(Date.now()))
   mkdirSync(dir, { recursive: true })
   const name = raw.replace(/[\\/:*?"<>|]/g, '_')
   const target = join(dir, name)
@@ -254,22 +350,112 @@ async function upload(request, settings, url, agent) {
   return { ok: true, path: target, name, bytes: data.length }
 }
 
-async function incomingDir(settings, agent) {
-  const repo = await settings.repoFor(agent)
-  return join(settings.jobsFor(repo), '.incoming')
+/**
+ * 清掉 `<ws>/uploads/` 下过期的批次（超时没人保存的）。
+ *
+ * 只按 mtime 判断，不读内容：目录名是上传时刻的 `Date.now()`，mtime 就是最后
+ * 一次写它的时间。整批删，不删到单个文件——一个批次目录就是一次上传动作。
+ */
+export function sweepUploads(workspace, ttl = UPLOAD_TTL_MS) {
+  const root = join(String(workspace || ''), 'uploads')
+  if (!workspace || !existsSync(root)) return 0
+  let removed = 0
+  const now = Date.now()
+  try {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const dir = join(root, entry.name)
+      try {
+        if (now - statSync(dir).mtimeMs < ttl) continue
+        rmSync(dir, { recursive: true, force: true })
+        removed += 1
+      } catch {
+        // 正在写 / 刚被删：下一轮再说
+      }
+    }
+    if (readdirSync(root).length === 0) rmSync(root, { recursive: true, force: true })
+  } catch {
+    // uploads/ 不存在或不给读，没什么可扫的
+  }
+  return removed
 }
 
-/** `create` 已经把原件复制进任务目录了，临时文件（连同它自己的目录）没用了。 */
-async function cleanupIncoming(file, settings, agent) {
+/**
+ * 清掉某个工作区**手动上传**留下的临时目录（页面点「清空」/ 放弃这次加资料）。
+ *
+ * 不能整目录删：`b_*` 是 AI 上传批次（带 `.intake.json`），另一个入口可能正在
+ * 等 AI 配置；清空手动上传不该把那些批次一起抹掉。
+ */
+export async function clearUploads(settings, agent, taskId) {
+  const id = String(taskId || '').trim()
+  if (!/^task_[a-z0-9_]+$/.test(id)) throw new Error('工作区 id 不合法')
+  const repo = await settings.repoFor(agent)
+  const dir = join(settings.jobsFor(repo), '.tasks', id, 'uploads')
+  if (!existsSync(dir)) return 0
+  let count = 0
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory() && /^b_/.test(entry.name)) continue
+    rmSync(join(dir, entry.name), { recursive: true, force: true })
+    count += 1
+  }
+  try {
+    if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true })
+  } catch { /* 已删 */ }
+  return count
+}
+
+/** 上传落在 `<ws>/uploads/`；保存成功或起跑后把整个上传批次删掉。 */
+export async function cleanupUpload(file, settings, agent) {
   const path = String(file || '')
   if (!path) return
   try {
-    const dir = await incomingDir(settings, agent)
-    if (!path.startsWith(dir)) return
-    rmSync(dirname(path), { recursive: true, force: true })
+    const repo = await settings.repoFor(agent)
+    const root = join(settings.jobsFor(repo), '.tasks')
+    const norm = path.replace(/\\/g, '/')
+    if (!norm.startsWith(root.replace(/\\/g, '/') + '/')) return
+    if (!/\/uploads\/[^/]+\/[^/]+$/.test(norm)) return
+    const batch = dirname(path)
+    rmSync(batch, { recursive: true, force: true })
+    const parent = dirname(batch)
+    try {
+      if (readdirSync(parent).length === 0) rmSync(parent, { recursive: true, force: true })
+    } catch { /* 目录已经不在 */ }
   } catch {
     // 已经被删/没用过，忽略
   }
+}
+
+/** 一个请求里出现的全部上传路径（老形态 file + files[] + v8 的 groups[].sheets[].file）。 */
+export function inputPaths(payload) {
+  const paths = []
+  if (payload?.file) paths.push(payload.file)
+  for (const item of Array.isArray(payload?.files) ? payload.files : []) {
+    if (item?.file) paths.push(item.file)
+  }
+  // v8 保存/起跑：只有 groups，文件的落地路径在 group.sheets[].file 里。
+  // 少了这一段，保存成功后临时上传就永远留在 <ws>/uploads/ 下（2026-12-14 的漏）。
+  for (const group of Array.isArray(payload?.groups) ? payload.groups : []) {
+    for (const sheet of Array.isArray(group?.sheets) ? group.sheets : []) {
+      if (sheet?.file) paths.push(sheet.file)
+    }
+  }
+  // 新模型：资料清单，一份资料可以有多个文件
+  for (const dataset of Array.isArray(payload?.datasets) ? payload.datasets : []) {
+    for (const item of Array.isArray(dataset?.files) ? dataset.files : []) {
+      if (item?.file) paths.push(item.file)
+    }
+  }
+  // 资料接入 v8：组里的每一张表都指向一个上传原件
+  for (const group of Array.isArray(payload?.groups) ? payload.groups : []) {
+    for (const sheet of Array.isArray(group?.sheets) ? group.sheets : []) {
+      if (sheet?.file) paths.push(sheet.file)
+    }
+  }
+  // 起跑时页面把资料摊成 inputs（kind 就是角色）
+  for (const item of Array.isArray(payload?.inputs) ? payload.inputs : []) {
+    if (item?.file) paths.push(item.file)
+  }
+  return paths
 }
 
 function resolveAgent(ctx, sessionId) {

@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Job：一个任务 = 磁盘上一个目录 + 一份 state.json。
+"""Job：一个功能运行 = 磁盘上一个目录 + 一份 state.json。
+
+它是功能线 Run 的内层：有工作区的外层 Run 在
+`<jobs>/.tasks/<task>/jobs/<run_id>/`，功能运行在它的 `features/<功能>/`；
+没有工作区的命令行/agent 运行在 `<jobs>/.standalone/<run_id>/features/<功能>/`。
+旧根布局 `<jobs>/<id>/` 和旧的单功能 job 仍能打开。
 
 run/next/submit 的语义：
 
@@ -23,7 +28,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .config import JOBS_DIR, SCHEMA_VERSION
+from .config import (JOBS_DIR, JOBS_SUBDIR, SCHEMA_VERSION, STANDALONE_DIR,
+                     TASKS_DIR)
 from .feature import Feature
 from .stage import Ctx, ReviewRequest, Stage, StageResult
 
@@ -90,6 +96,72 @@ def _new_id() -> str:
     return f"{time.strftime('%Y%m%d_%H%M%S')}_{random.randrange(16 ** 6):06x}"
 
 
+def _job_parent(*, task: str = "", root: str | Path | None = None) -> Path:
+    """这次运行落在哪个目录下。
+
+    - 显式 `root`：老/测试路径，直接 `<root>/<job_id>`；
+    - 给了 `task`：工作区里的 `<ws>/jobs/<job_id>`；
+    - 没给 `task`：`.standalone/<job_id>`（命令行/agent 直接跑）。
+    """
+    if root is not None:
+        return Path(root)
+    task_id = str(task or "").strip()
+    if task_id:
+        workspace = JOBS_DIR / TASKS_DIR / task_id
+        if not (workspace / "task.json").is_file():
+            raise ValueError(
+                f"工作区 {task_id} 不存在或还没保存；"
+                "先建工作区，或去掉 --option task=… 直接跑")
+        return workspace / JOBS_SUBDIR
+    return JOBS_DIR / STANDALONE_DIR
+
+
+# ============================================================================
+# 输入：一个任务可以有几份文件，每份有个**角色**
+# ============================================================================
+#
+# 银行流水核对要两份（序时账 + 银行流水）。不做成"一个功能私下再读一个路径"，
+# 是因为任务的自包含性会被破坏：原件挪走、改名、被改一个数，任务重跑出来的
+# 结果就变了，而 state 里那个 sha 还停在旧值上。两份都复制进任务、都进阶段哈希，
+# 才和"一份账一个任务"的语义一致。
+#
+# 老任务没有 `files`：`input` 还是原来那四个键，哈希也还在用 `input.sha256`。
+# 这条兼容路必须留着——否则一升级，所有历史任务的阶段哈希全变，整本重算。
+
+_INPUT_FIELDS = ("file", "filename", "sha256", "bytes")
+
+
+def normalize_inputs(inputs) -> Dict[str, List[Path]]:
+    """`{role: path|path[]}` 或 `[(role, path), ...]` → `{role: [Path, ...]}`。"""
+    out: Dict[str, List[Path]] = {}
+    if not inputs:
+        return out
+    items = inputs.items() if isinstance(inputs, dict) else inputs
+    for role, value in items:
+        key = str(role or "").strip()
+        values = value if isinstance(value, (list, tuple)) else [value]
+        bucket = out.setdefault(key, [])
+        for raw in values:
+            path = Path(raw)
+            if path not in bucket:
+                bucket.append(path)
+    return out
+
+
+def input_roles(feature: Feature) -> List[tuple]:
+    """功能声明的输入角色 [(role, label)]。
+
+    角色就是**资料类型**（`journal_io.kinds`）：起跑时 `--input ledger=…`，
+    下游的阶段代码一行都不用改。功能没声明 needs（只在测试里会这样）时返回空，
+    调用方退回"单文件"的老行为。
+    """
+    try:
+        from journal_io import kinds
+        return [(kind, kinds.label_of(kind)) for kind in (feature.needs or ())]
+    except Exception:               # noqa: BLE001 - 契约被裁剪/自定义功能：退回单输入
+        return []
+
+
 # ============================================================================
 # Job
 # ============================================================================
@@ -126,31 +198,183 @@ class Job:
 
     @property
     def source(self) -> Path:
+        """主输入的原件路径（老任务就是唯一那份）。"""
         return self.path / self.state["input"]["file"]
+
+    # ── 多输入 ──
+    @property
+    def input_entries(self) -> List[Dict[str, Any]]:
+        return list((self.state.get("input") or {}).get("files") or [])
+
+    def primary_role(self) -> str:
+        roles = input_roles(self.feature)
+        return roles[0][0] if roles else ""
+
+    def input_roles_present(self) -> List[str]:
+        seen: List[str] = []
+        for entry in self.input_entries:
+            role = str(entry.get("role") or "")
+            if role and role not in seen:
+                seen.append(role)
+        return seen
+
+    def input_path(self, role: Optional[str] = None) -> Path:
+        """某个角色的第一份原件。role 为空 = 主输入。"""
+        key = str(role or "").strip()
+        if not key:
+            return self.source
+        entries = self.input_entries
+        if not entries:                     # 老任务/单文件：只有主角色
+            if key == self.primary_role():
+                return self.source
+            raise KeyError(f"任务 {self.id} 只有一份输入，没有角色 {key!r}")
+        for entry in entries:
+            if str(entry.get("role") or "") == key:
+                return self.path / entry["file"]
+        raise KeyError(f"任务 {self.id} 没有角色 {key!r}"
+                       f"（有：{'、'.join(self.input_roles_present())}）")
+
+    def input_paths(self, role: str) -> List[Path]:
+        """某个角色的全部原件（分月账、多家银行流水）。"""
+        key = str(role or "").strip()
+        entries = [e for e in self.input_entries if str(e.get("role") or "") == key]
+        if not entries:
+            try:
+                return [self.input_path(key)]
+            except KeyError:
+                return []
+        return [self.path / e["file"] for e in entries]
+
+    def input_signature(self) -> str:
+        """阶段哈希里的"输入指纹"。
+
+        单文件/老任务原样用 `input.sha256`——换算法会让所有历史任务的哈希作废。
+        多文件时把 (角色, sha) 一起哈希：任何一份被换掉，下游都要重算。
+        """
+        entries = self.input_entries
+        if not entries:
+            return self.state["input"]["sha256"]
+        return _sha([(e.get("role"), e.get("sha256")) for e in entries])
 
     # ── 建立 / 打开 ──
     @classmethod
-    def create(cls, feature_id: str, source: str | Path, *,
+    def create(cls, feature_id: str, source: Optional[str | Path] = None, *,
+               inputs=None,
                options: Optional[Dict[str, Any]] = None,
                root: Optional[str | Path] = None,
-               job_id: Optional[str] = None) -> "Job":
+               job_id: Optional[str] = None,
+               parent: Optional[str | Path] = None,
+               source_root: Optional[str | Path] = None,
+               folder: Optional[str] = None) -> "Job":
+        """建任务：把原件复制进任务目录。
+
+        Args:
+            source: 主输入（老调用方的位置参数）。
+            inputs: 角色化输入 `{role: path | [path, ...]}`。源文件给了
+                `source` 就归到域的主角色；显式多输入时，域声明的每个角色都必须有。
+            parent: 直接指定父目录（功能线 Run 的 `features/`）。
+            source_root: 输入快照已经在别处（Run 的 `source/`），这里只登记
+                相对路径、不再复制。给了它时 `inputs` 必须都在这棵目录下。
+            folder: 目录名；默认用 job_id。功能线里用 feature id 当目录名，
+                job_id 仍是全局唯一的运行号。
+        """
         from features import get as get_feature
 
         feature = get_feature(feature_id)
-        src = Path(source)
-        if not src.exists():
-            raise FileNotFoundError(f"文件不存在：{src}")
+        roles = input_roles(feature)
+        primary = roles[0][0] if roles else ""
 
+        provided = normalize_inputs(inputs)
+        if source is not None:
+            src = Path(source)
+            bucket = provided.setdefault(primary or "source", [])
+            if src not in bucket:
+                bucket.insert(0, src)
+
+        if not provided:
+            raise FileNotFoundError("没有输入文件：要么给来源文件，要么给 inputs")
+        # 域声明了几个输入角色就都要有。只在"多角色"时强制：单输入域的 source
+        # 已经落在主角色上了，不必再校验一次（老调用方不受影响）。
+        if roles and len(roles) > 1:
+            missing = [label for role, label in roles if not provided.get(role)]
+            if missing:
+                raise ValueError(
+                    f"「{feature.name}」要 {len(roles)} 份输入，缺：{'、'.join(missing)}。"
+                    f"用 inputs 一次给全（角色：{'、'.join(r for r, _ in roles)}）")
+
+        for bucket in provided.values():
+            for path in bucket:
+                if not path.is_file():
+                    raise FileNotFoundError(f"文件不存在：{path}")
+
+        total = sum(len(v) for v in provided.values())
         jid = job_id or _new_id()
-        path = Path(root or JOBS_DIR) / jid
+        options_value = dict(options or {})
+        if parent is not None:
+            path_parent = Path(parent)
+        else:
+            path_parent = _job_parent(task=str(options_value.get("task") or ""),
+                                      root=root)
+        path = path_parent / (folder or jid)
         path.mkdir(parents=True, exist_ok=False)
-        (path / "source").mkdir()
+        source_root_path = Path(source_root) if source_root is not None else None
+        if source_root_path is not None:
+            source_root_path.mkdir(parents=True, exist_ok=True)
+            source_dir = source_root_path
+        else:
+            source_dir = path / "source"
+            source_dir.mkdir()
         (path / "out").mkdir()
         (path / "reviews").mkdir()
         (path / "decisions").mkdir()
 
-        target = path / "source" / src.name
-        shutil.copy2(src, target)
+        def _store(target: Path, src: Path) -> Dict[str, Any]:
+            if source_root_path is not None:
+                # 功能线共享一份输入快照：这里不复制，只登记相对路径。
+                # 输入必须在 source_root 下；不在就报错，避免悄悄多一份。
+                src_resolved = src.resolve()
+                root_resolved = source_root_path.resolve()
+                if src_resolved != root_resolved and root_resolved not in src_resolved.parents:
+                    raise ValueError(
+                        f"输入 {src} 不在功能线的 source 目录 {source_root_path} 下")
+                target = src
+            else:
+                shutil.copy2(src, target)
+            return {"file": str(os.path.relpath(target, path)).replace("\\", "/"),
+                    "filename": src.name,
+                    "sha256": _sha_file(target), "bytes": target.stat().st_size}
+
+        if total == 1:                      # 单文件：目录布局与老任务完全一致
+            role, src = next((r, p[0]) for r, p in provided.items() if p)
+            stored = _store(source_dir / src.name, src)
+            input_state = dict(stored)
+        else:
+            entries: List[Dict[str, Any]] = []
+            # 按域声明的顺序落盘（主角色在前）：前端与 report 都靠这个顺序
+            # 认"第一份是序时账、第二份是流水"，不能取决于调用方字典的插入顺序
+            declared = [role for role, _label in roles]
+            ordered = ([r for r in declared if provided.get(r)]
+                       + [r for r in provided if r not in declared])
+            for role in ordered:
+                bucket = provided.get(role) or []
+                folder = source_dir / role
+                if source_root_path is None:
+                    folder.mkdir(parents=True, exist_ok=True)
+                used: Dict[str, int] = {}
+                for src in bucket:
+                    name = src.name
+                    if name in used:        # 同名不同文件：别互相覆盖
+                        used[name] += 1
+                        stem, dot, suffix = name.rpartition(".")
+                        name = f"{stem}_{used[name]}.{suffix}" if dot else f"{name}_{used[name]}"
+                    else:
+                        used[name] = 0
+                    target = src if source_root_path is not None else folder / name
+                    stored = _store(target, src)
+                    entries.append({"role": role, **stored})
+            main = next((e for e in entries if e["role"] == primary), entries[0])
+            input_state = {**{k: main[k] for k in _INPUT_FIELDS},
+                           "role": main["role"], "files": entries}
 
         state = {
             "job_id": jid,
@@ -160,9 +384,8 @@ class Job:
             "feature_name": feature.name,
             "created_at": _now(),
             "updated_at": _now(),
-            "input": {"file": f"source/{src.name}", "filename": src.name,
-                      "sha256": _sha_file(target), "bytes": target.stat().st_size},
-            "options": dict(options or {}),
+            "input": input_state,
+            "options": options_value,
             "stages": {},
             "status": "created",
             "error": None,
@@ -173,14 +396,63 @@ class Job:
 
     @classmethod
     def open(cls, ref: str | Path) -> "Job":
-        """按 job_id 或目录打开。"""
+        """按 job_id 或目录打开。
+
+        job 现在可能在工作区里（`.tasks/<task>/jobs/<id>`）、在
+        `.standalone/<id>`，也可能还是旧布局的 `<jobs>/<id>`；这里统一找。
+        """
         p = Path(ref)
         if not (p / "state.json").exists():
             p = Path(JOBS_DIR) / str(ref)
+        if not (p / "state.json").exists():
+            p = cls._find(Path(JOBS_DIR), str(ref))
         state_path = p / "state.json"
         if not state_path.exists():
             raise FileNotFoundError(f"找不到任务：{ref}（既不是目录也不是 job_id）")
         return cls(p, read_json(state_path))
+
+    @staticmethod
+    def _find(base: Path, job_id: str) -> Path:
+        """在一个 jobs 根下按 id 找 job 目录（新层级 + 旧根布局）。
+
+        功能线里的功能运行在 `<run>/features/<feature>/`；按 child job_id
+        也要找得到（复核工具、旧调用方都可能只拿到它）。
+        """
+        direct = base / job_id
+        if (direct / "state.json").is_file():
+            return direct
+        standalone = base / STANDALONE_DIR / job_id
+        if (standalone / "state.json").is_file():
+            return standalone
+        tasks = base / TASKS_DIR
+        if tasks.is_dir():
+            for workspace in tasks.iterdir():
+                candidate = workspace / JOBS_SUBDIR / job_id
+                if (candidate / "state.json").is_file():
+                    return candidate
+        # 功能线里的 feature run：目录名是 feature id，job_id 在 state 里
+        for features in (base / STANDALONE_DIR).glob("*/features"):
+            for candidate in features.iterdir():
+                sp = candidate / "state.json"
+                if not sp.is_file():
+                    continue
+                try:
+                    if read_json(sp).get("job_id") == job_id:
+                        return candidate
+                except (OSError, ValueError):
+                    continue
+        if tasks.is_dir():
+            for features in tasks.glob("*/" + JOBS_SUBDIR + "/*/features"):
+                for candidate in features.iterdir():
+                    sp = candidate / "state.json"
+                    if not sp.is_file():
+                        continue
+                    try:
+                        if read_json(sp).get("job_id") == job_id:
+                            return candidate
+                    except (OSError, ValueError):
+                        continue
+        return direct
 
     def save(self) -> None:
         self.state["updated_at"] = _now()
@@ -195,7 +467,7 @@ class Job:
 
     # 这些选项只影响"复核面"（取多少条）或者只是归属标记，不影响业务产物 →
     # 不进哈希，否则改一下 max_review、换一个任务建同一份账，都会把清洗重跑一遍。
-    _HASH_IGNORED_OPTIONS = ("max_review", "task")
+    _HASH_IGNORED_OPTIONS = ("max_review", "task", "run")
 
     def _hashed_options(self) -> Dict[str, Any]:
         return {k: v for k, v in (self.state.get("options") or {}).items()
@@ -205,7 +477,7 @@ class Job:
         st = self.stage(stage_id)
         if st.actor != "program":
             return self._upstream(st)
-        parts = [self.state["input"]["sha256"], self._hashed_options(),
+        parts = [self.input_signature(), self._hashed_options(),
                  [self._upstream_hash(d) for d in st.depends_on]]
         if st.hash_extra is not None:
             # 只在声明了才追加：否则会一次性作废所有历史任务的哈希（全部重跑）
@@ -631,7 +903,10 @@ class Job:
             "created_at": self.state.get("created_at"),
             "updated_at": self.state.get("updated_at"),
             "input": {k: v for k, v in self.state["input"].items()
-                      if k in ("filename", "rows", "sha256")},
+                      if k in ("filename", "rows", "sha256", "role")},
+            # 多输入任务：前端要显示"这份账还有哪几份文件"，只给主文件不够
+            "inputs": [{"role": e.get("role"), "filename": e.get("filename")}
+                       for e in self.input_entries],
             "options": self.state.get("options") or {},
             "stages": [
                 # 没跑过的阶段也要有一行（前端画时间线要用），状态给 pending

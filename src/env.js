@@ -74,8 +74,12 @@ export const TORCH_CPU_MIRRORS = [
 const MAX_LOG_LINES = 400
 const TASK_TTL_MS = 6 * 60 * 60 * 1000
 
+/** 一键安装的顺序：解释器 → venv → 依赖 → 模型；每装完一类重新探测一次。 */
+const INSTALL_ORDER = ['python', 'venv', 'base', 'nn', 'model']
+
 const PROBE = `
-import json, sys, importlib.metadata as md
+import ast, importlib.metadata as md, importlib.util, json, sys
+from pathlib import Path
 names = ${JSON.stringify([...BASE_PACKAGES, ...NN_PACKAGES, 'torch'])}
 out = {"python": sys.version.split()[0], "exe": sys.executable, "packages": {}}
 for n in names:
@@ -83,11 +87,35 @@ for n in names:
         out["packages"][n] = md.version(n)
     except Exception:
         out["packages"][n] = None
-try:
-    import torch
-    out["torch_cuda"] = torch.version.cuda or ""
-except Exception:
-    out["torch_cuda"] = ""
+
+def torch_cuda():
+    # 只为一个版本号 import torch 要 1.5~2 秒，打开页面每次环境探测都白等。
+    # torch/version.py 是安装时生成的纯文本（cuda = '12.6'），直接读它；
+    # 读不到/非标准安装才退回真导入，不能把 GPU 环境误报成 CPU。
+    try:
+        spec = importlib.util.find_spec("torch")
+        origin = (getattr(spec, "origin", None) or "") if spec else ""
+        if origin.endswith("__init__.py"):
+            tree = ast.parse((Path(origin).parent / "version.py")
+                             .read_text(encoding="utf-8"))
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    if any(isinstance(t, ast.Name) and t.id == "cuda"
+                           for t in node.targets):
+                        return ast.literal_eval(node.value) or ""
+                elif (isinstance(node, ast.AnnAssign)
+                      and isinstance(node.target, ast.Name)
+                      and node.target.id == "cuda"):
+                    return (ast.literal_eval(node.value) or "") if node.value else ""
+    except Exception:
+        pass
+    try:
+        import torch
+        return torch.version.cuda or ""
+    except Exception:
+        return ""
+
+out["torch_cuda"] = torch_cuda() if out["packages"]["torch"] else ""
 print(json.dumps(out, ensure_ascii=False))
 `
 
@@ -148,8 +176,6 @@ export function createEnv({ settings }) {
       ? MODEL_FILES.map((name) => ({ name, ok: existsSync(join(modelDir, name)) }))
       : []
     const modelOk = !!modelDir && files.length > 0 && files.every((file) => file.ok)
-    // 基座 BGE（1.6GB）第一次分类时才用到；不预先下好，第一本账会静默等十几分钟
-    const bgeOk = !!layout?.modelCache && bgeCached(layout.modelCache)
 
     const baseOk = repoOk && probe.ok && BASE_PACKAGES.every((name) => packages[name].ok)
     const nnPkgsOk = repoOk && probe.ok && NN_PACKAGES.every((name) => packages[name].ok)
@@ -158,7 +184,7 @@ export function createEnv({ settings }) {
 
     const venv = settings.venvFor
       ? settings.venvFor(repo)
-      : { create: join(repo, 'venv'), found: '', python: '', elsewhere: false }
+      : { create: join(repo, '.venv'), found: '', python: '', elsewhere: false }
     const venvOk = !!venv.found
     // venv 目录里 `pyvenv.cfg` 在不在：在的话，"启动器说读不到它"就只能是路径被挡住了
     const cfgExists = venvOk && existsSync(join(venv.found, 'pyvenv.cfg'))
@@ -182,7 +208,7 @@ export function createEnv({ settings }) {
         : '',
     }
 
-    // 六步走：解释器 → 虚拟环境 → 基础依赖 → 模型依赖 → 模型文件 → 基座模型
+    // 五步走：解释器 → 虚拟环境 → 基础依赖 → 模型依赖 → 模型文件
     const steps = [
       { id: 'python', label: 'Python 解释器', ok: verdict.ok, detail: verdict.detail, hint: verdict.hint },
       venvStep,
@@ -195,9 +221,6 @@ export function createEnv({ settings }) {
       { id: 'model', label: '模型文件', ok: modelOk,
         detail: !modelDir ? '读不到引擎布局（journal env 没跑起来）'
           : modelOk ? MODEL_REPO : `缺 ${files.filter((f) => !f.ok).map((f) => f.name).join('、')}` },
-      { id: 'bge', label: '基座模型（BGE）', ok: bgeOk,
-        detail: !layout?.modelCache ? '读不到引擎布局'
-          : bgeOk ? 'bge-large-zh 已在缓存' : '缺（约 1.6GB，第一次分类时才用，会在后台等很久）' },
     ]
 
     const blockers = steps.filter((step) => !step.ok)
@@ -222,14 +245,14 @@ export function createEnv({ settings }) {
       },
       packages,
       torchCuda: probe.torch_cuda || '',
-      model: { dir: modelDir, files, ok: modelOk, bge: bgeOk, repo: MODEL_REPO },
+      model: { dir: modelDir, files, ok: modelOk, repo: MODEL_REPO },
       steps,
       modes: {
         cpu: { ready: baseOk && torchOk && nnPkgsOk, detail: 'torch CPU 版（约 122MB，装完 540MB）' },
         gpu: { ready: baseOk && torchOk && cudaOk && nnPkgsOk,
           detail: cudaOk ? `torch CUDA 版（当前 CUDA ${probe.torch_cuda}）` : 'torch CUDA 版（约 2.4GB；当前是 CPU 版，装 CUDA 版才能用显卡）' },
       },
-      ready: { basic: baseOk, model: baseOk && torchOk && nnPkgsOk && modelOk && bgeOk },
+      ready: { basic: baseOk, model: baseOk && torchOk && nnPkgsOk && modelOk },
       blockers,
       mirrors: MIRRORS,
       modelRepo: MODEL_REPO,
@@ -294,7 +317,7 @@ export function createEnv({ settings }) {
 
   /**
    * @param {object} spec
-   * @param {'python'|'venv'|'base'|'nn'|'model'} spec.action
+   * @param {'python'|'venv'|'base'|'nn'|'model'|'all'} spec.action
    * @param {'cpu'|'gpu'} spec.mode    nn 用：装哪种 torch
    * @param {string} spec.mirror       mirrors 里的 id
    * @param {boolean} spec.force       已经齐了也重装
@@ -312,6 +335,22 @@ export function createEnv({ settings }) {
     // 而人离开页面再回来，看到的也应该还是同一件。
     const live = latest()
     if (live && live.status === 'running' && !force) return live
+
+    // 一键安装：不预先拼死一张步骤表，每装完一类重新探测，缺什么装什么
+    if (action === 'all') {
+      const id = newTaskId()
+      const task = {
+        id, action, mode, mirror: mirror.id,
+        label: '一键安装（解释器 → venv → 依赖 → 模型，缺什么装什么）',
+        status: 'running', log: [], startedAt: new Date().toISOString(),
+        finishedAt: '', exit: null, error: '', pid: null,
+      }
+      tasks.set(id, task)
+      cached.at = 0
+      runAll(task, agent, { repo, mode, mirror, force })
+      sweep(tasks)
+      return describe(tasks.get(id))
+    }
 
     const current = await status(agent, { fresh: true })
     const plan = buildPlan({ action, mode, mirror, repo, current })
@@ -375,7 +414,7 @@ export function createEnv({ settings }) {
     }
 
     if (action === 'venv') {
-      const target = current.venv?.create || join(repo, 'venv')
+      const target = current.venv?.create || join(repo, '.venv')
       const found = current.venv?.found || ''
       // 能跑就别折腾：venv 在老位置但一直好用，不强行搬家
       if (found && current.pythonOk) {
@@ -454,20 +493,13 @@ export function createEnv({ settings }) {
       const target = current.model?.dir || ''
       if (!target) throw new Error('读不到引擎布局（journal env 没跑起来），不知道该把模型下到哪')
       return {
-        skipLabel: `模型 ${MODEL_REPO} 与基座 BGE 都已经在了`,
+        skipLabel: `模型 ${MODEL_REPO} 已经在了`,
         steps: [{
           label: `下载模型 ${MODEL_REPO}（ModelScope）`,
           satisfied: current.model.ok,
           ...cmd([python, ['-c',
             'from modelscope import snapshot_download;'
             + ` snapshot_download(${JSON.stringify(MODEL_REPO)}, local_dir=${JSON.stringify(target)})`]]),
-        }, {
-          // 基座 1.6GB：不预下的话，第一本账跑分类时会静默等十几分钟
-          label: '下载基座模型 BGE（约 1.6GB）',
-          satisfied: current.model.bge,
-          ...cmd([python, ['-c',
-            'from core.nn.model_loader import resolve_model_dir;'
-            + ' print(resolve_model_dir("BAAI/bge-large-zh-v1.5"))']]),
         }],
       }
     }
@@ -544,35 +576,86 @@ export function createEnv({ settings }) {
     })
   }
 
+  function finish(task) {
+    task.status = 'done'
+    task.exit = 0
+    task.finishedAt = new Date().toISOString()
+  }
+
+  function fail(task, error) {
+    if (task.status === 'cancelled') return
+    task.status = 'failed'
+    task.error = error.message
+    task.log.push(`✗ ${error.message}`)
+    task.finishedAt = new Date().toISOString()
+  }
+
+  /** 跑一步：成功 true；失败或已中止 false（收尾交给调用方）。 */
+  async function runStep(task, step, repo) {
+    task.log.push(`▶ ${step.label}`)
+    try {
+      if (step.run) await step.run(task)
+      else {
+        const command = step.cmd
+        if (!command) throw new Error('这一步没有可执行的命令（缺少 Python？）')
+        await spawnStep(task, command, step.args || [], repo)
+      }
+      task.log.push(`✓ ${step.label}`)
+      return true
+    } catch (error) {
+      fail(task, error)
+      return false
+    }
+  }
+
   function runSteps(task, steps, repo) {
-    let index = 0
-    const next = async () => {
-      if (index >= steps.length) {
-        task.status = 'done'
-        task.exit = 0
-        task.finishedAt = new Date().toISOString()
+    ;(async () => {
+      for (const step of steps) {
+        if (task.status === 'cancelled') return
+        if (!(await runStep(task, step, repo))) return
+      }
+      finish(task)
+    })()
+  }
+
+  /**
+   * 一键安装：顺序固定，但每一步"还缺什么"现看。
+   *
+   * Python 装好之前 venv 建不了、venv 建好之前依赖不知道往哪装——把五步
+   * 预拼成一张表，中途状态一变就全错（比如 Python 是刚下的托管解释器）。
+   * 所以每类动作之前都重新 `status(fresh)`，缺的才跑，跑完接着看下一类。
+   */
+  async function runAll(task, agent, { repo, mode, mirror, force }) {
+    for (const action of INSTALL_ORDER) {
+      if (task.status === 'cancelled') return
+      let current
+      try {
+        current = await status(agent, { fresh: true })
+      } catch (error) {
+        fail(task, error)
         return
       }
-      const step = steps[index++]
-      task.log.push(`▶ ${step.label}`)
+      let plan
       try {
-        if (step.run) await step.run(task)
-        else {
-          const command = step.cmd
-          if (!command) throw new Error('这一步没有可执行的命令（缺少 Python？）')
-          await spawnStep(task, command, step.args || [], repo)
-        }
-        task.log.push(`✓ ${step.label}`)
-        next()
+        plan = buildPlan({ action, mode, mirror, repo, current })
       } catch (error) {
+        fail(task, error)
+        return
+      }
+      // force 只重跑真能执行的步骤：venv 那条「已就绪」占位没有命令，跳过
+      const steps = plan.steps.filter((step) => !step.satisfied
+        || (force && (step.run || step.cmd)))
+      if (!steps.length) {
+        task.log.push(`· ${plan.skipLabel || action}`)
+        continue
+      }
+      for (const step of steps) {
         if (task.status === 'cancelled') return
-        task.status = 'failed'
-        task.error = error.message
-        task.log.push(`✗ ${error.message}`)
-        task.finishedAt = new Date().toISOString()
+        if (!(await runStep(task, step, repo))) return
       }
     }
-    next()
+    task.log.push('✓ 全部装好')
+    finish(task)
   }
 
   // ── ③ 状态 / 中止 ────────────────────────────────────────────────────
@@ -622,15 +705,6 @@ export function createEnv({ settings }) {
   }
 
   return { status, start, task, latest, cancel, mirrors: MIRRORS, modelRepo: MODEL_REPO, modelFiles: MODEL_FILES }
-}
-
-/**
- * BGE 缓存在不在：两种布局都认——引擎自己下的 `BAAI__bge-large-zh-v1.5/`，
- * 和 modelscope 快照目录 `models/BAAI--bge-.../snapshots/`。
- */
-function bgeCached(dir) {
-  return existsSync(join(dir, 'BAAI__bge-large-zh-v1.5', 'config.json'))
-    || existsSync(join(dir, 'models', 'BAAI--bge-large-zh-v1.5', 'snapshots'))
 }
 
 /**

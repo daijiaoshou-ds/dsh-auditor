@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
@@ -25,7 +26,7 @@ import pandas as pd
 
 from . import schema as schema_mod
 from .fields import FIELD_BY_KEY, labels
-from .readers import Source, read_frame
+from .readers import Source, read_frame_meta
 
 # 折算列的名字：当源表只有「金额 + 借贷方向」时由这里生成
 DERIVED_DEBIT = "借方金额(折算)"
@@ -41,13 +42,18 @@ _SERIAL_RANGE = (20000, 80000)
 
 
 def parse_dates(series: pd.Series) -> pd.Series:
-    """日期列 → datetime，**能认出 Excel 存成序列号的日期**。
+    """日期列 → datetime，**能认出 Excel 存成序列号的日期**，也能吃混合格式。
 
     有的系统导出时把日期存成天数（`45169`），读进来就是一列数字字符串。
     `pd.to_datetime("45169")` 不报错——它把这串数字当**纳秒**，返回 1970-01-01。
     于是整年的账并进一个"1970-01"，月度平衡表凭空多出一行、真实月份全丢。
 
     数字串在 Excel 区间内就按天数还原；其余照常解析（解析不了给 NaT）。
+
+    列里混着几种写法（`2025/1/3`、`20250105`、`2025-01-08 10:12:35`）时，
+    向量化解析会按第一种写法定格式、后面几种全成 NaT——真账（尤其银行流水）
+    经常混着导。所以向量化之后对仍是 NaT 的行逐个再解析一遍：只补它漏掉的，
+    不重算已经认出来的，整列同格式时一次都不多跑。
     """
     out = pd.to_datetime(series, errors="coerce")
     if pd.api.types.is_datetime64_any_dtype(series):
@@ -59,7 +65,29 @@ def parse_dates(series: pd.Series) -> pd.Series:
         fixed = pd.to_datetime(serial.where(looks_serial), unit="D",
                                origin=_EXCEL_EPOCH, errors="coerce")
         out = out.where(~looks_serial, fixed)
+
+    leftover = out.isna() & series.notna()
+    if leftover.any():
+        patched = series[leftover].map(_parse_one)
+        out = out.copy()
+        out.loc[leftover] = pd.to_datetime(patched, errors="coerce")
     return out
+
+
+def _parse_one(value):
+    """一个日期值 → Timestamp/None。只在向量化漏掉某几行时用。"""
+    text = str(value).strip()
+    if not text or text.lower() in ("nan", "nat", "none", "null", "-"):
+        return None
+    compact = re.fullmatch(r"(\d{4})[/\-.]?(\d{1,2})[/\-.]?(\d{1,2})", text)
+    if compact:
+        year, month, day = (int(g) for g in compact.groups())
+        try:
+            return pd.Timestamp(year=year, month=month, day=day)
+        except ValueError:
+            return None
+    stamp = pd.to_datetime(text, errors="coerce")
+    return stamp if pd.notna(stamp) else None
 
 
 class Journal:
@@ -189,22 +217,43 @@ class Journal:
 # ============================================================================
 
 def read(source: Source, *, filename: str = "", requires: Iterable[str] = (),
-         derive: bool = True, **kwargs: Any) -> Journal:
+         derive: bool = True, sheet: Optional[str] = None,
+         header_row: Optional[int] = None, header_rows: int = 1,
+         auto_header: bool = True, words: Optional[Iterable[str]] = None,
+         **kwargs: Any) -> Journal:
     """读序时账 → Journal。
+
+    **表头不一定在第一行**（导出时常有标题行、期间行、空行）：默认按
+    `journal_io.header` 的算法在前 30 行里找表头，与银行流水共用同一套算法，
+    只是词表换成字段别名（`schema.HEADER_WORDS`）。没把握就退回第 0 行，
+    `schema.header_confident=False` 交给上层提示人工确认——猜错一行整本账列
+    全错位，比认不出来更糟。
 
     Args:
         source: 路径 / bytes / 文件对象
         filename: source 没有 .name 时用来判断后缀
         requires: 必需字段（canonical），缺了直接抛错
         derive: 源表只有「金额 + 借贷方向」时，是否自动折算成借/贷两列
-        **kwargs: 透传 pd.read_excel（sheet_name 等）
+        sheet: 读哪张 sheet（不给就第一张）
+        header_row: 表头所在行（0 基）。给了就不探测（页面确认过的行）
+        header_rows: 表头占几行（双层表头给 2）
+        auto_header: 没给 `header_row` 时是否自动找表头
+        words: 表头词表，默认字段别名；测试可以给一份小的
+        **kwargs: 透传 `read_frame_meta`（sheet_name 等）
 
     Returns:
         Journal；`j.schema.mapping` 是 canonical → 列名
     """
-    df, engine = read_frame(source, filename=filename, **kwargs)
+    df, engine, meta = read_frame_meta(
+        source, filename, sheet=sheet, header_row=header_row,
+        header_rows=header_rows, auto_header=auto_header,
+        words=list(words) if words is not None else schema_mod.HEADER_WORDS,
+        **kwargs)
     src = str(source) if isinstance(source, (str, Path)) else (filename or "")
-    schema = schema_mod.build_schema(df, engine=engine, source=src)
+    schema = schema_mod.build_schema(
+        df, engine=engine, source=src, sheet=meta.sheet,
+        header_row=meta.header_row, header_rows=meta.header_rows,
+        header_confident=meta.confident)
 
     if derive:
         df, schema = _derive_debit_credit(df, schema)

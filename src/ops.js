@@ -1,10 +1,14 @@
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import {
+  appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  renameSync, rmSync, statSync, writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { JournalError, runJournal } from './cli.js'
 import {
-  listFiles, readDecisions, readRequest, readState, scanJobs, stageRows,
+  findJobDir, listFiles, readDecisions, readRequest, readState, scanJobs, stageRows,
 } from './store.js'
 import {
   clamp,
@@ -17,9 +21,91 @@ import {
   formatSubmit,
   formatTodos,
 } from './format.js'
+import { dataHome } from './settings.js'
 
-/** `journal features` 要把每个功能都 import 一遍（连带 torch，约 5s），缓存一会儿。 */
-const FEATURES_TTL_MS = 10 * 60 * 1000
+/**
+ * 功能清单的缓存指纹：清单里的名称 / 说明 / 阶段 / 导出都可能在构建功能对象时
+ * 从源码或分类资产里算出来（例如清洗的说明带可指派桶数）。
+ *
+ * 所以不靠一个定时器到期去重跑 Python（那会在工作中间突然拉起 torch），
+ * 而是按**会决定清单内容的源码与资产**做指纹：没改就一直有效，改了才重算。
+ * 清单在仓库代码不变时是静态的，算出来的值可以跨页面、跨插件重启复用。
+ */
+const MANIFEST_ROOTS = ['features', 'jobflow', 'journal_io', 'core', 'accounting_domain']
+
+function collectManifestFiles(dir, out) {
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  for (const entry of entries) {
+    if (entry.name === '__pycache__' || entry.name.startsWith('.')) continue
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      collectManifestFiles(full, out)
+    } else if (entry.isFile() && (
+      entry.name.endsWith('.py')
+      || (entry.name.endsWith('.json') && /[\\/]assets[\\/]/i.test(full))
+    )) {
+      out.push(full)
+    }
+  }
+}
+
+function manifestStamp(repo) {
+  const files = []
+  for (const name of MANIFEST_ROOTS) collectManifestFiles(join(repo, name), files)
+  const hash = createHash('sha1')
+  for (const file of files) {
+    const rel = relative(repo, file).replace(/\\/g, '/')
+    try {
+      const info = statSync(file)
+      hash.update(`${rel}\0${info.size}:${info.mtimeMs}\n`)
+    } catch {
+      hash.update(`${rel}\0missing\n`)
+    }
+  }
+  return hash.digest('hex')
+}
+
+function validManifest(value) {
+  return Boolean(
+    value && value.ok !== false
+    && Array.isArray(value.features) && Array.isArray(value.kinds),
+  )
+}
+
+function manifestCacheFile(repo) {
+  const same = process.platform === 'win32' ? String(repo).toLowerCase() : String(repo)
+  const key = createHash('sha1').update(same).digest('hex')
+  return join(dataHome(), 'cache', 'features', `${key}.json`)
+}
+
+function readManifestCache(repo, stamp) {
+  try {
+    const doc = JSON.parse(readFileSync(manifestCacheFile(repo), 'utf8'))
+    if (doc?.v === 1 && doc.stamp === stamp && validManifest(doc.value)) return doc.value
+  } catch {
+    // 没有缓存 / 文件写坏了：退回现算，写成功时会覆盖
+  }
+  return null
+}
+
+function writeManifestCache(repo, stamp, value) {
+  if (!validManifest(value)) return
+  const file = manifestCacheFile(repo)
+  const tmp = `${file}.${process.pid}.tmp`
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(tmp, JSON.stringify({ v: 1, stamp, value }), 'utf8')
+    renameSync(tmp, file)
+  } catch {
+    try { rmSync(tmp, { force: true }) } catch { /* 尽力而为 */ }
+  }
+}
 
 /** `journal_next` 在任务跑着时最多等多久：够一次读表+一段分类推进。 */
 const WAIT_MS = 40_000
@@ -41,10 +127,44 @@ const STATUS_WORD = { created: '刚建', running: '正在跑', awaiting_review: 
  */
 export function createOps(settings, runner, notifier, tasks) {
   const featureCache = new Map()
+  const featurePending = new Map()
 
   async function ctxFor(agent) {
     const repo = await settings.repoFor(agent)
     return { repo, python: settings.pythonFor(repo), jobs: settings.jobsFor(repo) }
+  }
+
+  /**
+   * 功能清单：内存 → 本地缓存 → `journal features`（真正会 import 各功能，2~3 秒）。
+   *
+   * 同一进程里并发要清单（页面 /features 与 agent 的 journal_features）共用一次
+   * 调用；成功后按指纹落本地缓存，下次重新打开页面或者 DSH 重启都直接命中。
+   */
+  async function featureManifest(ctx) {
+    const stamp = manifestStamp(ctx.repo)
+    const hit = featureCache.get(ctx.repo)
+    if (hit && hit.stamp === stamp) return hit.value
+    const disk = readManifestCache(ctx.repo, stamp)
+    if (disk) {
+      featureCache.set(ctx.repo, { stamp, value: disk })
+      return disk
+    }
+    const pending = featurePending.get(ctx.repo)
+    if (pending && pending.stamp === stamp) return pending.promise
+    const promise = (async () => {
+      const value = await call(ctx, ['features'])
+      if (validManifest(value)) {
+        featureCache.set(ctx.repo, { stamp, value })
+        writeManifestCache(ctx.repo, stamp, value)
+      }
+      return value
+    })()
+    featurePending.set(ctx.repo, { stamp, promise })
+    try {
+      return await promise
+    } finally {
+      if (featurePending.get(ctx.repo)?.promise === promise) featurePending.delete(ctx.repo)
+    }
   }
 
   async function call(ctx, args, timeoutMs = 180_000) {
@@ -89,76 +209,132 @@ export function createOps(settings, runner, notifier, tasks) {
   /** 这份账上这个功能有没有一个没跑完的运行（防止连点两下建出两个一样的任务）。 */
   function activeRun(ctx, taskId, featureId) {
     if (!taskId) return null
-    return scanJobs(ctx.jobs).find((job) => job.task === taskId
-      && job.feature === featureId && BUSY_STATUS.has(job.status)) || null
-  }
-
-  /**
-   * 这个功能该接谁的结果。
-   *
-   * 关系由功能自己声明（`accepts_upstream`：现金流声明了 cleaning），这里只按
-   * "这份账上那个功能跑完了没有"挑最新的一次。以前要用户自己在下拉里选"接上游"，
-   * 不选就重算一遍业务分类、再问一遍已经判过的桶——同一份账被判两次，两个结论
-   * 还可能不一样。现在默认接上，页面上没有那个选项了。
-   */
-  async function upstreamFor(agent, ctx, taskId, featureId) {
-    let manifest = []
-    try {
-      manifest = (await featuresRaw(agent)).features || []
-    } catch {
-      return { accept: [], job: '' }   // 清单拉不到就退回"自己载入分类"，别把开跑卡死
-    }
-    const want = (manifest.find((item) => item.id === featureId)?.accepts_upstream) || []
-    const accept = want.map((id) => ({
-      id,
-      name: (manifest.find((item) => item.id === id) || {}).name || id,
-    }))
-    if (!accept.length) return { accept, job: '' }
-    const ids = accept.map((item) => item.id)
-    const done = scanJobs(ctx.jobs).filter((job) => job.task === taskId
-      && ids.includes(job.feature) && job.status === 'done')
-    done.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
-    return { accept, job: done[0]?.job_id || '' }
+    return scanJobs(ctx.jobs).find((job) => {
+      if (job.task !== taskId) return false
+      if (Array.isArray(job.features) && job.features.length) {
+        const feature = job.features.find((item) => item.id === featureId)
+        if (!feature) return false
+        // Run 刚建、计划里有这个功能但还没轮到它（created）不算忙；
+        // 真正在算或停在复核位才算。
+        return feature.status === 'running' || feature.status === 'awaiting_review'
+      }
+      return job.feature === featureId && BUSY_STATUS.has(job.status)
+    }) || null
   }
 
   // ── 发现 ────────────────────────────────────────────────────────────────
 
   async function features(agent) {
     const ctx = await ctxFor(agent)
-    const cached = featureCache.get(ctx.repo)
-    if (cached && Date.now() - cached.at < FEATURES_TTL_MS) {
-      return clamp(formatFeatures(cached.value))
-    }
-    const value = await call(ctx, ['features'])
-    featureCache.set(ctx.repo, { at: Date.now(), value })
-    return clamp(formatFeatures(value))
+    return clamp(formatFeatures(await featureManifest(ctx)))
   }
 
-  async function inspect({ file, feature, domain }, agent) {
-    return clamp(formatInspect(await inspectRaw({ file, feature, domain }, agent)))
+  async function inspect({ file, feature, kind, role, bank, sheet, header_row,
+                           header_rows }, agent) {
+    // 银行流水核对要两份表：给 `bank` 就一次看两份，各自用自己那份字段空间
+    // （账看借方/贷方，流水看收入/支出），不混在同一张映射表里。
+    if (bank) {
+      const base = { feature, kind }
+      const parts = []
+      parts.push(await inspectRaw({ ...base, file, kind: kind || 'ledger' }, agent))
+      parts.push(await inspectRaw({ ...base, file: bank, kind: 'bank' }, agent))
+      return clamp(formatInspect({ inputs: parts }))
+    }
+    return clamp(formatInspect(await inspectRaw(
+      { file, feature, kind, role, sheet, header_row, header_rows }, agent)))
   }
 
   /** 和 `inspect` 同一个动作，只是把原始 JSON 交出去（页面要用它画映射表）。 */
-  async function inspectRaw({ file, feature, domain }, agent) {
+  async function inspectRaw({ file, feature, kind, role, sheet, header_row,
+                              header_rows }, agent) {
     const ctx = await ctxFor(agent)
     const target = resolveInput(file, ctx.repo)
-    // 按域看表：字段空间是一个域的（5–8 个），不是二十个功能并集的几百个。
-    // 没给域时才退回按功能（老调用方只传 feature）。
+    // 按**资料类型**看表：字段空间是一类资料的（5–8 个），不是所有功能并集的几百个。
+    // `role` 是 `kind` 的老名字（同一个东西），只给 feature 时用它的主资料类型。
     const args = ['inspect', target]
-    const domainId = String(domain || '').trim()
-    if (domainId) args.push('--domain', domainId)
+    const kindId = String(kind || role || '').trim()
+    if (kindId) args.push('--kind', kindId)
     else args.push('--feature', String(feature || 'cleaning').trim())
+    // 多 sheet 工作簿：页面改过表头行之后要回读这一张（列名和映射跟着换）
+    const sheetId = String(sheet || '').trim()
+    if (sheetId) args.push('--sheet', sheetId)
+    if (header_row !== undefined && header_row !== null && header_row !== '') {
+      args.push('--header-row', String(Number(header_row)))
+    }
+    if (header_rows && Number(header_rows) > 1) {
+      args.push('--header-rows', String(Number(header_rows)))
+    }
     return call(ctx, args, 300_000)
   }
 
   // ── 建任务 ──────────────────────────────────────────────────────────────
 
-  async function start({ feature, file, upstream, mapping, max_review, task }, agent) {
-    return clamp(formatStart(await startRaw({ feature, file, upstream, mapping, max_review, task }, agent)))
+  /**
+   * 每份流水的读法：`{文件名: {sheet, header_row, mapping}}`。
+   *
+   * 任务里存的每份输入带 sheet / 表头行 / 映射（页面逐份确认过），这里按文件名
+   * 摊成一份 JSON 传给 python——多份流水表头不一样，一份映射套不了所有文件。
+   */
+  function bankOptionsFrom(inputs, explicit) {
+    if (explicit && typeof explicit === 'object' && Object.keys(explicit).length) {
+      return explicit
+    }
+    const out = {}
+    for (const item of Array.isArray(inputs) ? inputs : []) {
+      if (!item || item.role !== 'bank' || !item.file) continue
+      const name = String(item.file).split(/[\\/]/).pop()
+      // 页面逐张确认过的 sheet：键写成 `文件!sheet`，和后端 plan 的写法一致；
+      // 一个文件里哪几张参与、表头在第几行，各是各的
+      const sheets = item.options && item.options.sheets
+      if (sheets && typeof sheets === 'object' && !Array.isArray(sheets)
+          && Object.keys(sheets).length) {
+        for (const [sheet, cfg] of Object.entries(sheets)) {
+          if (!cfg || typeof cfg !== 'object') continue
+          const entry = {}
+          if (cfg.include === false) entry.include = false
+          if (cfg.header_row !== undefined && cfg.header_row !== null
+              && cfg.header_row !== '') {
+            entry.header_row = Number(cfg.header_row)
+          }
+          if (cfg.header_rows && Number(cfg.header_rows) > 1) {
+            entry.header_rows = Number(cfg.header_rows)
+          }
+          if (cfg.mapping && typeof cfg.mapping === 'object'
+              && Object.keys(cfg.mapping).length) {
+            entry.mapping = cfg.mapping
+          }
+          if (Object.keys(entry).length) out[`${name}!${sheet}`] = entry
+        }
+        continue
+      }
+      const entry = {}
+      if (item.sheet) entry.sheet = String(item.sheet)
+      if (item.header_row !== undefined && item.header_row !== null
+          && item.header_row !== '') {
+        entry.header_row = Number(item.header_row)
+      }
+      if (item.mapping && typeof item.mapping === 'object'
+          && Object.keys(item.mapping).length) {
+        entry.mapping = item.mapping
+      }
+      if (Object.keys(entry).length) out[name] = entry
+    }
+    return Object.keys(out).length ? out : null
+  }
+
+  async function start({ feature, file, bank, inputs, upstream, mapping,
+                          bank_mapping, bank_options, bank_groups, pairing,
+                          max_review, task }, agent) {
+    return clamp(formatStart(await startRaw({
+      feature, file, bank, inputs, upstream, mapping,
+      bank_mapping, bank_options, bank_groups, pairing, max_review, task,
+    }, agent)))
   }
 
   /** 建任务并在后台起跑，返回 `journal create` 的原始 payload（页面要 job_id）。 */
-  async function startRaw({ feature, file, upstream, mapping, max_review, task }, agent) {
+  async function startRaw({ feature, file, bank, inputs, upstream, mapping,
+                            bank_mapping, bank_options, bank_groups, pairing,
+                            max_review, task }, agent) {
     const featureId = String(feature || '').trim()
     if (!featureId) throw new JournalError('要给 feature；先用 journal_features 看有哪些功能。')
 
@@ -176,38 +352,74 @@ export function createOps(settings, runner, notifier, tasks) {
       )
     }
 
-    const args = ['create']
-    if (file) args.push(resolveInput(file, ctx.repo))
-    args.push('--feature', featureId)
-
-    // 上游：功能自己声明能接谁（`accepts_upstream`），这份账上那个功能跑完了就
-    // 默认接上。不接的话现金流会把"业务分类"重算一遍，再问一遍已经判过的桶——
-    // 同一份账被判两次，两个结论还可能不一样。
-    let up = String(upstream || '').trim()
-    if (!up && taskId) {
-      const found = await upstreamFor(agent, ctx, taskId, featureId)
-      up = found.job
-      // 声明了要接上游却没得接：这份账上的分类还没做。与其自己算一套（和清洗
-      // 那套未必一样），不如直接说清楚该先做什么。
-      if (!up && found.accept.length) {
-        const names = found.accept.map((item) => item.name).join('、')
-        throw new JournalError(
-          `这个功能要接「${names}」的结果，但它在当前任务上还没跑完。`
-          + '先在同一个任务里把它跑完，再开始这个功能。',
-        )
+    // 角色化输入：页面从任务里带 `inputs`（按 role 的绝对路径），agent 侧给 `bank`。
+    // 主文件仍走位置参数，其余角色走 `--input 角色=文件`——两种调用方一个入口。
+    const given = Array.isArray(inputs)
+      ? inputs.filter((item) => item && item.file).map((item) => ({
+        role: String(item.role || '').trim(),
+        file: String(item.file),
+      }))
+      : []
+    if (!given.length && bank) {
+      for (const item of (Array.isArray(bank) ? bank : [bank])) {
+        if (item) given.push({ role: 'bank', file: String(item) })
       }
     }
+    // 位置参数只留给"老调用方只给了一个文件"：给了角色清单就整份走 --input，
+    // 否则那个位置参数会被塞进**功能的主资料**槽——合并的主资料是流水，塞一份
+    // 账进去会让上游比对以为"合并的不是这批流水"。
+    const givenLedger = given.find((item) => item.role === 'ledger')
+    const ledgerFile = file || (givenLedger || {}).file
+    const positional = !givenLedger && ledgerFile ? resolveInput(ledgerFile, ctx.repo) : ''
+
+    const args = ['create']
+    if (positional) args.push(positional)
+    args.push('--feature', featureId)
+    for (const item of given) {
+      if (!item.role) continue
+      if (item.role === 'ledger' && positional) continue
+      args.push('--input', `${item.role}=${resolveInput(item.file, ctx.repo)}`)
+    }
+
+    // 上游不再由插件挑：功能线 Run 会按 `upstream_required` 自动补前置。
+    // 这里保留显式 `upstream` 只给老调用方/手工接旧 job 用。
+    const up = String(upstream || '').trim()
     if (up) args.push('--option', `upstream=${up}`)
     // 归属哪个任务：只用来把运行记录归到任务的账下面，不影响阶段哈希
     if (taskId) args.push('--option', `task=${taskId}`)
-    // 已解析的账：配账阶段解析过一次，这里直接载入，不再各自读 xlsx
+    // 配置版本：改过字段配置（config_rev 变了）之后不能并入旧 Run，
+    // 旧 rev 的完成结果按过期处理（见 jobflow/run.py 的 _options_compatible）。
+    if (taskId) {
+      const rev = tasks?.configRevOf?.(ctx.repo, taskId) ?? 0
+      args.push('--option', `config_rev=${rev}`)
+    }
+    // 已解析的账：配账阶段解析过一次，这里直接载入，不再各自读 xlsx。
+    // 没有账的工作区（只跑银行流水合并）没有 prepared，别传一个空路径。
     if (taskId && tasks?.ensure) {
       const prepared = await tasks.ensure(agent, taskId)
-      args.push('--option', `prepared=${prepared}`)
+      if (prepared) args.push('--option', `prepared=${prepared}`)
     }
     if (max_review) args.push('--max-review', String(Math.max(1, Math.floor(Number(max_review)))))
     const map = normalizeMapping(mapping)
     if (map) args.push('--mapping', JSON.stringify(map))
+    // 流水那份表的映射单独传：两份表字段空间不同，混进 --mapping 会被账那边误用
+    const flowMap = normalizeMapping(bank_mapping)
+    if (flowMap) args.push('--bank-mapping', JSON.stringify(flowMap))
+    // 新路径：工作区的字段组（组映射 + 每张表的读法）。bank_merge 直接按它读，
+    // 不再从 bank_options 反推「文件!sheet」。
+    const groupPlan = Array.isArray(bank_groups)
+      ? bank_groups.filter((item) => item && Array.isArray(item.sheets) && item.sheets.length)
+      : []
+    if (groupPlan.length) {
+      args.push('--option', `bank_groups=${JSON.stringify(groupPlan)}`)
+    } else {
+      // 老调用方 / 老工作区：`文件!sheet` 的逐张读法；P2 之后只作兼容
+      const perFile = bankOptionsFrom(given.length ? inputs : null, bank_options)
+      if (perFile) args.push('--bank-options', JSON.stringify(perFile))
+    }
+    // 账号 → 明细科目：账号是配对的键，文件名不再是
+    const pairingMap = normalizeMapping(pairing)
+    if (pairingMap) args.push('--pairing', JSON.stringify(pairingMap))
 
     // `create` 只建不跑：先拿到 job_id，才能在它跑的同时查状态（`run` 会阻塞到复核位）
     const value = await call(ctx, args, 300_000)
@@ -286,7 +498,10 @@ export function createOps(settings, runner, notifier, tasks) {
       running: null,
       request: readRequest(ctx.jobs, jobId, stage),
       // 待办原文的绝对路径：整批都在这一份里，AI 想按模板分组时直接读它
-      requestPath: stage ? join(ctx.jobs, jobId, 'reviews', `${stage}.request.json`) : '',
+      requestPath: stage
+        ? join(state?.feature_dir || findJobDir(ctx.jobs, jobId) || join(ctx.jobs, jobId),
+               'reviews', `${stage}.request.json`)
+        : '',
     }))
   }
 
@@ -410,28 +625,44 @@ export function createOps(settings, runner, notifier, tasks) {
   }
 
   /** 一个任务的完整视图：状态、阶段链、下一步、在跑进度、产物。 */
-  async function jobView({ job_id }, agent) {
+  async function jobView({ job_id, feature }, agent) {
     const jobId = String(job_id || '').trim()
     const ctx = await ctxFor(agent)
-    const state = readState(ctx.jobs, jobId)
+    const state = readState(ctx.jobs, jobId, feature)
     if (!state) throw new JournalError(`找不到任务 ${jobId}（目录 ${ctx.jobs}）`)
     const status = state.status || 'created'
+    const dir = findJobDir(ctx.jobs, jobId) || join(ctx.jobs, jobId)
+    // 功能线多功能的 Run 里，指定了看哪个功能就只给这个功能的产物
+    // （上游的合并结果不属于「银行流水匹配」页；下载接口仍能按完整 key 取）
+    const plan = Array.isArray(state.plan) ? state.plan : []
+    const wanted = String(feature || '').trim()
+    let files = listFiles(state, dir)
+    if (wanted && plan.length > 1 && plan.includes(wanted)) {
+      files = files.filter((item) => String(item.key || '').startsWith(`${wanted}:`))
+    }
     return {
       job_id: jobId,
+      run_id: state.run_id || '',
+      pipeline: state.pipeline || '',
+      pipeline_name: state.pipeline_name || '',
       feature: state.feature,
       feature_name: state.feature_name || state.feature,
+      feature_dir: state.feature_dir || '',
+      features: Array.isArray(state.features) ? state.features : [],
+      plan,
       status,
       error: state.error || '',
       created_at: state.created_at || '',
       updated_at: state.updated_at || '',
       input: state.input || {},
       options: state.options || {},
+      config_rev: Number(state.options?.config_rev ?? 0) || 0,
       stages: stageRows(state),
       running: runner.snapshot(jobId),
       // 状态说还在跑、后台却没有这个进程：进程被杀了，或者插件重启过。
       // 不说清楚的话页面会一直转"正在跑"，中止按钮也没地方按。
       stalled: status === 'running' && !runner.isRunning(jobId),
-      files: listFiles(state, ctx.jobs),
+      files,
     }
   }
 
@@ -535,11 +766,7 @@ export function createOps(settings, runner, notifier, tasks) {
   /** 功能清单原文（页面用它画功能卡与阶段链）。 */
   async function featuresRaw(agent) {
     const ctx = await ctxFor(agent)
-    const cached = featureCache.get(ctx.repo)
-    if (cached && Date.now() - cached.at < FEATURES_TTL_MS) return cached.value
-    const value = await call(ctx, ['features'])
-    featureCache.set(ctx.repo, { at: Date.now(), value })
-    return value
+    return featureManifest(ctx)
   }
 
   /** 下载白名单：只有 state 里登记过的产物才给。（页面用） */
@@ -548,14 +775,58 @@ export function createOps(settings, runner, notifier, tasks) {
     const ctx = await ctxFor(agent)
     const state = readState(ctx.jobs, jobId)
     if (!state) throw new JournalError(`找不到任务 ${jobId}`)
-    const files = listFiles(state, ctx.jobs)
+    const dir = findJobDir(ctx.jobs, jobId) || join(ctx.jobs, jobId)
+    const files = listFiles(state, dir)
     const hit = files.find((item) => item.key === key)
     if (!hit) throw new JournalError(`没有产物 ${key}（任务状态 ${state.status}）`)
     return { path: hit.path, filename: hit.filename }
   }
 
+  /** 加资料第一步：扫全部 Sheet（表头行 / 列名 / 按完整列名分组），不选类型。 */
+  async function scanRaw({ files, overrides }, agent) {
+    const ctx = await ctxFor(agent)
+    const list = (Array.isArray(files) ? files : []).map((item) => {
+      if (item && typeof item === 'object') {
+        return { path: resolveInput(item.path || item.file, ctx.repo), name: item.name || '' }
+      }
+      return { path: resolveInput(item, ctx.repo), name: '' }
+    })
+    if (!list.length) throw new JournalError('没有要扫描的文件。')
+    const args = ['scan']
+    for (const item of list) args.push(item.path)
+    if (overrides && Object.keys(overrides).length) {
+      args.push('--override', JSON.stringify(overrides))
+    }
+    return call(ctx, args, 300_000)
+  }
+
+  /** 加资料第二步：列名 + 类型 → 映射（纯函数，不读文件）。
+   *
+   * `account` 是扫描在表头区找到的账号（`{value, label}`）：列里没有账号时，
+   * 后端把映射落到保留列名 `账号(标题区)`，读表时兑现——否则门槛先把这组拒掉。
+   */
+  async function mapRaw({ kind, columns, required, account, direction, party }, agent) {
+    const ctx = await ctxFor(agent)
+    const args = ['map', '--kind', String(kind || ''),
+                  '--columns', JSON.stringify(Array.isArray(columns) ? columns : [])]
+    if (required) args.push('--required', JSON.stringify(required))
+    if (account && typeof account === 'object' && account.value) {
+      args.push('--account', JSON.stringify(account))
+    } else if (typeof account === 'string' && account.trim()) {
+      args.push('--account', account.trim())
+    }
+    // 按值认出的收支方向列 / 按方向取交易方的两列（页面从扫描结果里带过来）
+    if (direction && typeof direction === 'object' && direction.column) {
+      args.push('--direction', JSON.stringify(direction))
+    }
+    if (party && typeof party === 'object' && party.income && party.expense) {
+      args.push('--party', JSON.stringify(party))
+    }
+    return call(ctx, args, 60_000)
+  }
+
   return {
-    features, featuresRaw, inspect, inspectRaw, start, startRaw,
+    features, featuresRaw, inspect, inspectRaw, scanRaw, mapRaw, start, startRaw,
     next, todos, submit, submitRaw, report, lessons,
     overview, jobView, reviewView, resume, stop, wake, resolveDownload,
   }

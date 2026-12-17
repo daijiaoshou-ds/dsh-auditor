@@ -21,19 +21,54 @@ window.__ModuleLoader__.load({
     const NEEDS_MODEL = new Set(['cleaning', 'cashflow'])
 
     /**
-     * 功能之间的依赖：谁要等谁跑完。卡片置灰、建任务时不给选，都看这张表。
-     *
-     * 现金流要清洗判的桶；分录测试要清洗的科目归一化 + 对方科目的配对。
-     * 对方科目和清洗自己不带前置。
+     * 依赖关系的真相在功能声明里（`features/declarations.py`）：
+     * `upstream_required` 是硬依赖（没跑完卡片置灰），`upstream_optional`
+     * 是软依赖（跑完了自动接上，没有也能自己跑）。页面不另写一张表——
+     * 以前这里手抄过一份 `FEATURE_DEPS`，和声明迟早对不上。
      */
-    const FEATURE_DEPS = {
-      // 管线：对方科目 → 清洗 → 现金流 / 分录测试
-      // 清洗接对方科目，所以交付物里一行同时有「业务分类」和「对方科目」；
-      // 现金流与分录测试都只接清洗——它们要的东西清洗已经带出来了，不必各接两个上游。
-      contra: [],
-      cleaning: ['contra'],
-      cashflow: ['cleaning'],
-      entry_test: ['cleaning'],
+
+    /** 资料类型的图标：按 kind id 认，认不出的给一张表。 */
+    const KIND_ICON = { ledger: 'table', bank: 'bank', purchase: 'calculator' }
+
+    /** 能上传的后缀。文件夹里常混着 .DS_Store / 说明.txt，先滤掉再传。 */
+    const ACCEPT_FILE = /\.(xlsx|xls|xlsm|csv)$/i
+
+    /** 一次最多几份：整本账拆成几百个文件不现实，多半是拖错目录了。 */
+    const MAX_FILES = 200
+
+    /** AI 配置等太久就给出口：10 分钟没有结果提示复制指令 / 重新叫 / 取消。 */
+    const AI_TIMEOUT_MS = 10 * 60 * 1000
+
+    const readEntries = (reader) => new Promise((resolve, reject) => reader.readEntries(resolve, reject))
+
+    /**
+     * 拖进来的是一个**文件夹**时，DataTransfer 里给的是 entry，不是文件：
+     * 必须递归读一遍才拿得到里面的 xlsx。支持文件夹这件事对银行流水很实用
+     * （一个目录放 12 个月），所以拖拽和"选文件夹"两条路都走这里。
+     */
+    async function filesFromDrop(dataTransfer) {
+      const items = Array.from(dataTransfer?.items || [])
+      const entries = items
+        .map((item) => (item.webkitGetAsEntry ? item.webkitGetAsEntry() : null))
+        .filter(Boolean)
+      if (!entries.length) return Array.from(dataTransfer?.files || [])
+      const out = []
+      const walk = async (entry) => {
+        if (entry.isFile) {
+          const file = await new Promise((resolve, reject) => entry.file(resolve, reject))
+          out.push(file)
+          return
+        }
+        if (!entry.isDirectory) return
+        const reader = entry.createReader()
+        let batch = await readEntries(reader)
+        while (batch.length) {
+          for (const child of batch) await walk(child)
+          batch = await readEntries(reader)
+        }
+      }
+      for (const entry of entries) await walk(entry)
+      return out
     }
 
     // ── 文案 ──────────────────────────────────────────────────────────────
@@ -42,30 +77,129 @@ window.__ModuleLoader__.load({
       zh: {
         tab: '审计工作台',
         title: '审计工作台',
-        newJob: '＋ 新建任务',
+        newJob: '新建工作区',
         noRuns: '这个功能在这份账上还没跑过。',
-        startRun: '▶ 开始处理',
-        collapse: '收起任务栏',
+        startRun: '开始处理',
+        collapse: '收起工作区栏',
         fieldsAuto: '字段读表时自动识别',
-        // ── 分层 / 新建任务（域在前，功能在后）──
-        pickDomain: '你要处理什么数据？',
-        pickDomainHint: '一份数据配一次；同一层下的功能都从这份数据起跑',
+        // ── 新建工作区：资料类型 → 文件 → 字段 ──
+        pickKind: '这批是什么资料？',
+        flowKind: '选资料类型',
+        flowUpload: '上传文件',
+        flowFields: '确认字段',
+        flowCreate: '建工作区',
+        flowReadyOne: '可以加入',
+        flowReady: '已备好 {n} 份',
+        flowGaps: '还缺 {n} 个',
+        kindNeeds: '要认这些列：{fields}',
+        pickKindHint: '同一类资料一个工作区只放一份；功能自己声明要哪些资料、哪些字段',
         uploadTo: '上传{name}',
-        changeDomain: '换一层',
+        uploadHint: '把文件拖到这里，或点击选择；一个工作区只放一份（多月分表请先合成一份）',
+        uploadHintMany: '可一次选多份；工作簿里的封面、说明页会自动跳过，也能逐张改',
+        uploadHintAny: 'xlsx / xls / csv；可以一次选多个，也可以整个文件夹一起传',
+        stagedFiles: '已选 {n} 份文件',
+        thenDrop: '把文件拖到下面，传完自动认列',
+        kindAdded: '已添加',
+        kindMust: '必须 {n} 字段',
+        kindOptional: '可选 {n}',
+        fieldsDone: '个字段已配置',
+        fieldsShort: '个字段',
+        fieldsAutoShort: '字段自动识别',
+        addToWorkspace: '加入工作区',
+        addDataset: '给「{name}」加资料',
+        addDatasetBtn: '加资料',
+        addFirstDataset: '加第一份资料',
+        sheetsIncluded: '{n} 张参与',
+        sheetsPending: '{n} 张待确认',
+        showAllSheets: '展开全部 {n} 张',
+        showOptional: '可选字段 {n} 个',
+        foldOptional: '收起可选字段',
+        datasetCount: '{n} 份',
+        filesCount: '{n} 份文件',
+        filesMore: '等 {n} 份',
+        datasetTitle: '资料',
+        datasetNoTask: '还没有工作区',
+        datasetNoTaskHint: '先在右上角新建一个工作区，再往里加资料。',
+        datasetEmpty: '这个工作区还没有资料。',
+        datasetEmptyShort: '还没有资料',
+        datasetEmptyHint: '功能要的东西都从这儿来：先加一份序时账，再按需要加银行流水。',
+        datasetHint: '资料被工作区里的所有功能共用；同一类资料只能有一份，要换就新建工作区。',
+        newWorkspaceHint: '先建一个空工作区，资料建好之后再往里加',
+        newWorkspaceAfter: '建好后会回到工作区，在「资料」里加文件',
+        taskGone: '这个工作区已经不在了（可能被删了）。回首页重新选一个。',
+        addDatasetHint: '工作区里每类资料最多一份；已经有的类型不会再出现',
+        needOneDataset: '至少要先加一份资料，工作区才能建起来',
+        needOneDatasetAdd: '先选一类资料、确认字段，才能加进这个工作区',
+        needFields: '还缺：{labels}',
+        shareMapping: '这 {n} 份文件共用同一套映射（表头一致时才这样；不一致请分开建）',
+        changeKind: '换类型',
+        cancel: '取消',
+        back: '返回',
+        anyFile: '文件',
+        chooseFiles: '选择文件',
+        chooseFolder: '选择文件夹',
+        orPick: '也可以：',
+        folderHint: '整个文件夹一起传（多份流水按目录放的场景）',
+        pickKindBelow: '这批文件是什么？选一类，我按它的字段认列',
+        pickGroup: '按列名自动分组，逐组选类型',
+        pickGroupHint: '一份文件里可以同时有序时账、流水、说明页；一组只配一次映射',
+        ignoreGroup: '不加入（忽略）',
+        flowScan: '识别结构',
+        groupSheets: '{n} 张表',
+        groupNeedSheet: '至少要有一张表参与',
+        flowGroups: '{n} 组',
+        hiddenSheet: '隐藏表',
+        uploadFirst: '先传文件；类型等扫完再选',
+        dropTitle: '点击选择文件，或把文件拖到这里',
+        directionHint: '收支方向：{col}（{values}）',
+        directionSignHint: '收支：按「{col}」正负折算（正→收入 / 负→支出）',
+        directionAssumedHint: '收支：交易金额全为正数且没有方向列，按全部收入处理',
+        partyHint: '交易方：按方向取（收入→{payer} / 支出→{payee}）',
+        preambleSource: '标题区「{label}」{value}',
+        derivedBy: '按「{col}」折算',
+        derivedBySign: '按「{col}」正负折算（正→收入 / 负→支出）',
+        partyByDirection: '按「{col}」取：收入→{payer} / 支出→{payee}',
+        partyBySign: '按「{col}」正负取：正→{payer} / 负→{payee}',
+        scanning: '正在识别表头…',
+        needOneGroup: '至少给一组选类型、配齐字段，才能加进这个工作区',
+        oneLedgerGroup: '账只支持同表头：一个工作区只能选一组序时账；列名不同的账请分开建工作区',
+        noUsableFiles: '这些文件里没有能读的表（只支持 xlsx / xls / xlsm / csv）',
+        tooManyFiles: '一次最多 {n} 份；整本账请先合成一份，别把整个目录拖进来',
+        kindsMissing: '后端还没返回资料类型。这次改的是 Host 侧代码：把插件关掉再打开一次，然后刷新这个页面（只刷新页面不够）。',
+        stagedRemove: '清空',
+        cardNeedKind: '缺资料',
+        cardNeedKindHint: '这个工作区里还没有「{name}」，先加一份再来跑。',
+        cardDeps: '先跑：',
+        changeFile: '换文件',
+        needFiles: '还差：{names}',
+        addFiles: '再加一份',
+        removeFile: '移除',
+        sheetName: '（默认表）',
+        headerRow: '表头行',
+        headerHint: '表头不在第一行时改这里，列会按新行重认',
+        sheetsTotal: '{n} 张表',
+        sheetBad: '缺 {labels}',
+        sheetCheck: '表头待确认',
+        sheetOk: '表头已识别',
+        sheetSkipped: '不参与合并',
+        bankNeedSheet: '至少要有一张表参与合并',
+        changeDomain: '换类型',
         reqDone: '必需字段已识别',
         reqMissing: '还缺',
         expand: '展开调整',
         fold: '收起',
         unusedCols: '列未使用',
+        andMore: '等',
+        cols: '列',
         unusedHint: '不参与计算，导出时原样保留',
         soon: '未接入',
         soonHint: '这个功能还没接入，先把位置占上',
-        domainNoFeature: '这一层还没有可用的功能，配好的数据暂时没人能跑',
-        newJobShort: '＋ 新建',
+        domainNoFeature: '这类资料还没有可用的功能，加进来暂时没人能跑',
+        newJobShort: '新建',
         domainCount: '{n} 个功能',
         refresh: '刷新',
-        job: '任务',
-        none: '（还没有任务）',
+        job: '运行',
+        none: '（还没有工作区）',
         feature: '功能',
         file: '序时账',
         chooseFile: '点击选择文件，或把账拖到这里',
@@ -73,14 +207,16 @@ window.__ModuleLoader__.load({
         localPath: '例如 case/序时账1.xlsx',
         inspect: '读表并确认字段',
         inspecting: '读表中…',
+        uploading: '正在上传…',
         mapping: '字段映射',
         mappingHint: '必需字段认不全就没法开始',
         required: '必需',
         start: '开始',
-        starting: '建任务中…',
+        starting: '起跑中…',
         usesUpstream: '接着「{name}」的结果跑，已经做过的不再重做',
         stages: '阶段',
         running: '正在跑',
+        logTitle: '运行日志',
         awaiting: '等你复核',
         done: '已完成',
         failed: '失败',
@@ -91,16 +227,16 @@ window.__ModuleLoader__.load({
         reviewTag: '复核',
         submittedN: '已交 {n} 条',
         submit: '提交改判',
-        reviewChoice: '这一批怎么处理：可以让这个任务的 AI 复核，也可以不复核、直接按原判出结果。',
+        reviewChoice: '这一批怎么处理：可以让这个工作区的 AI 复核，也可以不复核、直接按原判出结果。',
         waive: '不复核，直接用',
-        stop: '■ 中止',
+        stop: '中止',
         stopping: '中止中…',
         stopped: '已中止',
         stalled: '这个运行的进程已经不在了（被中止过，或者插件重启过），它不会再往前走。',
         stalledHint: '可以重试（已跑完的阶段不会重算），或者中止它、重新开始。',
         wake: 'AI 复核这批',
-        waked: '已交给这个任务的 AI 复核会话，它会接手这批待办',
-        wakeFailed: '叫不醒复核会话（可能还没建起来）。再点一次，或让任务自己的会话接手。',
+        waked: '已交给这个工作区的 AI 复核会话，它会接手这批待办',
+        wakeFailed: '叫不醒复核会话（可能还没建起来）。再点一次，或让工作区自己的会话接手。',
         resume: '重试（resume）',
         download: '下载',
         result: '结果',
@@ -116,6 +252,7 @@ window.__ModuleLoader__.load({
         previewRange: '第 {a}–{b} 行 / 共 {n} 行',
         previewHits: '命中 {n} 行',
         previewTruncated: '表太大，预览只含前 {n} 行（原表 {m} 行）；完整内容用下载',
+        previewHitsCap: '命中较多，只显示前 {n} 行；完整内容用下载',
         previewReadonly: '只读 · 点单元格复制',
         previewCopied: '已复制：{text}',
         reportNote: '报告就在下面，看完用 PDF 归档',
@@ -127,12 +264,13 @@ window.__ModuleLoader__.load({
           + '点确认就写进全局别名表——以后别的账里同样的写法也按它归一。不确认也能往下跑，'
           + '只是这些行少了科目信号。',
         alignVouchers: '{n} 张凭证',
+        alignProgress: '已选 {picked}/{total}',
         alignPick: '—— 选标准科目 ——',
         alignApply: '写入别名表并重新识别',
         alignSkip: '先不管，直接开始',
         alignFailed: '写入别名表失败',
         rows: '行',
-        empty: '选一个任务，或新建一个。',
+        empty: '选一个工作区，或新建一个。',
         connecting: '正在连接工作台（应用刚启动时要等几秒）…',
         envTab: '环境配置',
         envTitle: '环境配置',
@@ -164,6 +302,12 @@ window.__ModuleLoader__.load({
         envAlready: '已就绪',
         envConfirmTip: '即将开始：',
         envStart: '开始',
+        envInstallAll: '一键安装',
+        envInstallAllHint: '按顺序把缺的装完，不用一步步点',
+        envInstallAllDone: '五步都齐了，不需要再装',
+        envInstallAllLeft: '还缺 {n} 步',
+        envInstallCta: '开始安装',
+        envManual: '也可以单独装某一步（已经就绪的会跳过）',
         envCancel: '取消',
         envStop: '中止',
         envCancelled: '已中止',
@@ -172,6 +316,7 @@ window.__ModuleLoader__.load({
         envDo_base: '安装基础依赖（requirements.txt，约 2 分钟）',
         envDo_nn: '安装模型版依赖（torch + transformers 等，按上面的模式与源）',
         envDo_model: '从 ModelScope 下载模型 daijiaoshou/hajishou-V2.0',
+        envDo_all: '按顺序把缺的步骤装完（解释器 → venv → 依赖 → 模型，可以先离开页面）',
         back: '返回',
         sectionConfig: '配置',
         sectionFeature: '功能',
@@ -179,32 +324,38 @@ window.__ModuleLoader__.load({
         open: '打开',
         fix: '去配置',
         connectingShort: '检测中',
+        envSpecPython: '解释器',
+        envSpecVenv: '虚拟环境',
+        envSpecTorch: '模型依赖',
         cardEnv: '环境还没配好',
-        cardNoTask: '还没建任务',
-        cardNoTaskHint: '先去「新建任务」建一个，它的账就是这几个功能要用的',
+        cardNoTask: '还没建工作区',
+        cardNoTaskHint: '先去「新建工作区」建一个，它的资料就是这几个功能要用的',
         cardBlocked: '依赖未完成',
         cardDeps: '需要先完成：',
         cardReady: '可以开始',
-        taskTab: '任务',
-        taskNew: '新建任务',
+        cardOtherTask: '换工作区',
+        cardOtherTaskHint: '这个功能要「{layer}」：当前工作区「{task}」里没有，先加资料。',
+        createForKind: '加「{name}」资料',
+        taskTab: '工作区',
+        taskNew: '新建工作区',
         taskNewHint: '先起个名字，再把这份账传上来；创建时会解析一次（认列、读表、算科目组合），之后四个功能都直接用这份解析结果',
-        taskList: '已有任务',
-        taskCurrent: '当前任务',
-        taskNone: '还没有任务',
-        taskNoneHint: '一个任务装一份账，四个功能共用它；要换账就再建一个任务。',
-        taskCreate: '创建任务',
+        taskList: '已有工作区',
+        taskCurrent: '当前工作区',
+        taskNone: '还没有工作区',
+        taskNoneHint: '一个工作区装一批资料（序时账 / 银行流水 / 采购明细），功能都从这批资料起跑。',
+        taskCreate: '创建工作区',
         creating: '创建中…',
-        taskName: '任务名',
+        taskName: '工作区名',
         taskNameHint: '例如：11 月账',
         taskRuns: '跑过的功能',
         taskDeleteNote: '永久删除「{name}」？它的账、{n} 次运行记录和产物会一起删掉，不能恢复。',
         trashLeft: '回收站残留 {n} 项 · {size}',
-        trashNote: '旧版本删任务时留下的；现在删除是直接删干净，不会再往这里放东西',
+        trashNote: '旧版本删工作区时留下的；现在删除是直接删干净，不会再往这里放东西',
         trashPurge: '清空',
         trashPurgeSure: '确认清空',
         trashPurged: '已清空回收站，释放 {size}',
         reviewSession: 'AI 复核会话',
-        needTask: '还没有任务。先建一个：它会装一份序时账，四个功能都在这份账上跑。',
+        needTask: '还没有工作区。先建一个：它装一批资料，功能都从这批资料起跑。',
         useTask: '当前任务',
         use: '用它',
         inUse: '当前',
@@ -212,7 +363,6 @@ window.__ModuleLoader__.load({
         save: '保存',
         combo: '科目组合',
         comboNone: '组合还没算',
-        comboRun: '重算组合',
         search: '搜索待办',
         more: '条未显示',
         why: '为什么要看',
@@ -224,33 +374,184 @@ window.__ModuleLoader__.load({
         note: '依据（可选）',
         keep: '不改（按默认走）',
         loadFailed: '读取失败',
+        // ── 资料接入：AI 上传 / 改配置 / 运行过期 ──
+        uploadData: '上传资料',
+        uploadAi: 'AI 上传',
+        aiUploadTitle: 'AI 上传资料',
+        aiUploadHint: '整批上传，不用选类型；AI 会读文件并给出每组类型与字段映射，你确认后才加入工作区。',
+        aiSelectHint: '选择文件或文件夹开始一批上传；AI 只负责定类型和配字段，不会直接写入工作区。',
+        aiUploading: '正在上传整批资料…',
+        aiScanning: '正在识别结构…',
+        aiResuming: '正在接上上次的 AI 上传批次…',
+        aiScanned: '已识别 {groups} 组 / {sheets} 张表',
+        aiScanNone: '没有识别出可用的字段组；换一批文件，或取消这次上传。',
+        aiScanHint: '检查扫描摘要；确认结构没问题后让 AI 配置。',
+        aiAskAi: '让 AI 配置',
+        aiAnalyzing: 'AI 正在配置…',
+        aiAnalyzingHint: '可以先去这个工作区的会话看进度；页面每 2 秒会自动接上。',
+        aiTimeout: '还没收到 AI 的结果。可以复制指令贴进这个工作区的会话，或重新让 AI 配置。',
+        aiTimeoutChip: '等待超时',
+        aiPromptTitle: '把这段指令发给这个工作区的 AI 会话：',
+        aiCopyPrompt: '复制指令',
+        aiCopied: '已复制',
+        aiReask: '重新让 AI 配置',
+        aiProposed: '已拿到 AI 方案，请确认',
+        aiProposedHint: 'AI 只负责定类型和配字段；数据不会在你点「加入工作区」前进入工作区。',
+        aiConfigFailed: 'AI 配置失败',
+        aiCancel: '取消这次上传',
+        aiNote: 'AI 说明',
+        aiHistory: '历史命中：{text}',
+        aiFromHistory: '来自历史配置',
+        aiIgnoreHint: 'AI 建议忽略这一组',
+        aiGroupSummary: '{cols} 列 · {sheets} 张表',
+        aiPendingProposed: '有一批 AI 方案已就绪，等你确认后才加入工作区（{n} 份文件）',
+        aiPendingAnalyzing: 'AI 正在配置上一批资料（{n} 份文件）',
+        aiPendingScanned: '上一批 AI 上传已扫描完，待让 AI 配置（{n} 份文件）',
+        aiPendingUploaded: '上一批 AI 上传还没扫描（{n} 份文件）',
+        aiPendingView: '查看方案',
+        aiPendingContinue: '继续',
+        aiPendingDiscard: '丢弃',
+        editConfig: '改字段配置',
+        configTitle: '改字段配置',
+        configHint: '只改已有组的类型和字段映射；数据、文件与表头行不可改（换数据请新建工作区）。',
+        configSave: '保存配置',
+        configSaved: '配置已更新，已有结果需重新运行',
+        configLocked: '有运行还没结束，先等它跑完或中止再改配置',
+        configKind: '资料类型',
+        configFailed: '配置没保存',
+        configNoGroups: '这个工作区没有可改的字段组',
+        configEmpty: '这个工作区还没有资料',
+        configHistoryHint: '历史建议',
+        configAutoHint: '自动建议',
+        runStale: '需重跑',
+        runStaleHint: '配置已更新，已有结果基于旧配置；重新运行才会用新配置',
+        oldConfig: '旧配置',
       },
       en: {
         tab: 'Journal',
         title: 'Journal workbench',
-        newJob: '+ New task',
+        newJob: 'New workspace',
         noRuns: 'This feature has not run on this ledger yet.',
-        startRun: '▶ Start',
+        startRun: 'Start',
         collapse: 'Collapse task list',
         fieldsAuto: 'columns auto-detected on read',
-        pickDomain: 'What data are you working on?',
-        pickDomainHint: 'Configure it once; every feature in that layer runs on it',
+        pickKind: 'What kind of data is this?',
+        flowKind: 'Pick a kind',
+        flowUpload: 'Upload files',
+        flowFields: 'Confirm columns',
+        flowCreate: 'Create workspace',
+        flowReadyOne: 'ready to add',
+        flowReady: '{n} ready',
+        flowGaps: '{n} missing',
+        kindNeeds: 'Columns to match: {fields}',
+        pickKindHint: 'One dataset per kind per workspace; each feature declares what it needs',
         uploadTo: 'Upload {name}',
-        changeDomain: 'Switch layer',
+        uploadHint: 'Drop files here or click to choose; one dataset per workspace',
+        uploadHintMany: 'Select several at once; cover pages are skipped, and every sheet can be adjusted',
+        uploadHintAny: 'xlsx / xls / csv; pick several at once or drop a whole folder',
+        stagedFiles: '{n} file(s) selected',
+        thenDrop: 'Drop the files below; columns are detected right after upload',
+        kindAdded: 'Added',
+        kindMust: '{n} required',
+        kindOptional: '{n} optional',
+        fieldsDone: 'fields mapped',
+        fieldsShort: 'fields',
+        fieldsAutoShort: 'fields auto-detected',
+        addToWorkspace: 'Add to workspace',
+        addDataset: 'Add data to “{name}”',
+        addDatasetBtn: 'Add data',
+        addFirstDataset: 'Add the first dataset',
+        sheetsIncluded: '{n} included',
+        sheetsPending: '{n} to check',
+        showAllSheets: 'Show all {n}',
+        showOptional: 'Optional fields ({n})',
+        foldOptional: 'Hide optional fields',
+        datasetCount: '{n} dataset(s)',
+        filesCount: '{n} files',
+        filesMore: 'and {n} more',
+        datasetTitle: 'Datasets',
+        datasetNoTask: 'No workspace yet',
+        datasetNoTaskHint: 'Create a workspace first, then add datasets to it.',
+        datasetEmpty: 'This workspace has no data yet.',
+        datasetEmptyShort: 'No data yet',
+        datasetEmptyHint: 'Every feature reads from here: add a ledger first, then bank statements as needed.',
+        datasetHint: 'Datasets are shared by every feature; one per kind — create another workspace to change data.',
+        newWorkspaceHint: 'Create an empty workspace first, then add datasets',
+        newWorkspaceAfter: 'You will land in the workspace and add files under “Datasets”',
+        taskGone: 'That workspace no longer exists (maybe deleted). Go back and pick another one.',
+        addDatasetHint: 'One dataset per kind; kinds already present are not offered again',
+        needOneDataset: 'Add at least one dataset before creating the workspace',
+        needOneDatasetAdd: 'Pick a kind and confirm its columns before adding it here',
+        needFields: 'Missing: {labels}',
+        shareMapping: 'These {n} files share one mapping (same header); otherwise create separate workspaces',
+        changeKind: 'Change kind',
+        cancel: 'Cancel',
+        back: 'Back',
+        anyFile: 'files',
+        chooseFiles: 'Choose files',
+        chooseFolder: 'Choose folder',
+        orPick: 'Or: ',
+        folderHint: 'a whole folder at once (one month per file)',
+        pickKindBelow: 'What are these files? Pick a kind and I will map its fields',
+        pickGroup: 'Grouped by column names — pick a kind for each group',
+        pickGroupHint: 'One file can hold a ledger, bank statements and notes; mapping is configured once per group',
+        ignoreGroup: 'Do not add (ignore)',
+        flowScan: 'Scan structure',
+        groupSheets: '{n} sheets',
+        groupNeedSheet: 'Pick at least one sheet',
+        flowGroups: '{n} group(s)',
+        hiddenSheet: 'hidden',
+        uploadFirst: 'Upload first; pick the kind after the scan',
+        dropTitle: 'Click to pick files, or drop them here',
+        directionHint: 'Direction column: {col} ({values})',
+        directionSignHint: 'Income/expense by sign of "{col}" (positive→income / negative→expense)',
+        directionAssumedHint: 'All amounts are positive with no direction column: treated as income',
+        partyHint: 'Counterparty by direction: income→{payer} / expense→{payee}',
+        preambleSource: 'From header block "{label}": {value}',
+        derivedBy: 'Split by "{col}"',
+        derivedBySign: 'Split by sign of "{col}" (positive→income / negative→expense)',
+        partyByDirection: 'Pick by "{col}": income→{payer} / expense→{payee}',
+        partyBySign: 'Pick by sign of "{col}": positive→{payer} / negative→{payee}',
+        scanning: 'Detecting headers…',
+        needOneGroup: 'Give at least one group a kind and a complete mapping to add it here',
+        oneLedgerGroup: 'A ledger has one header structure per workspace; different headers need separate workspaces',
+        noUsableFiles: 'No readable tables in these files (only xlsx / xls / xlsm / csv)',
+        tooManyFiles: 'At most {n} files at once; merge multi-month ledgers first',
+        kindsMissing: 'The backend did not return dataset kinds. Host-side code changed — disable and re-enable the plugin, then reload this page.',
+        stagedRemove: 'Clear',
+        cardNeedKind: 'Missing data',
+        cardNeedKindHint: 'This workspace has no “{name}” yet — add one first.',
+        cardDeps: 'Run first: ',
+        changeFile: 'Change file',
+        needFiles: 'Missing: {names}',
+        addFiles: 'Add file',
+        removeFile: 'Remove',
+        sheetName: '(default sheet)',
+        headerRow: 'Header row',
+        headerHint: 'If the header is not on the first row, change it here',
+        sheetsTotal: '{n} sheets',
+        sheetBad: 'Missing {labels}',
+        sheetCheck: 'Check header',
+        sheetOk: 'Header found',
+        sheetSkipped: 'Not merged',
+        bankNeedSheet: 'Pick at least one sheet',
+        changeDomain: 'Change kind',
         reqDone: 'Required fields found',
         reqMissing: 'Still missing',
         expand: 'Adjust',
         fold: 'Done',
         unusedCols: 'columns unused',
+        andMore: 'and',
+        cols: 'columns',
         unusedHint: 'not used in the calculation, kept as-is on export',
         soon: 'Not wired',
         soonHint: 'This feature is not wired up yet',
-        domainNoFeature: 'No usable feature in this layer yet, so a task would have nothing to run',
-        newJobShort: '+ New',
+        domainNoFeature: 'No usable feature for this kind yet, so the data would have nothing to run',
+        newJobShort: 'New',
         domainCount: '{n} features',
         refresh: 'Refresh',
-        job: 'Task',
-        none: '(no tasks yet)',
+        job: 'Run',
+        none: '(no workspace yet)',
         feature: 'Feature',
         file: 'Ledger',
         chooseFile: 'Click to choose a file, or drop the ledger here',
@@ -258,6 +559,7 @@ window.__ModuleLoader__.load({
         localPath: 'e.g. case/journal1.xlsx',
         inspect: 'Read and confirm fields',
         inspecting: 'Reading…',
+        uploading: 'Uploading…',
         mapping: 'Field mapping',
         mappingHint: 'Required fields must all be mapped to start',
         required: 'required',
@@ -266,6 +568,7 @@ window.__ModuleLoader__.load({
         usesUpstream: 'Runs on the results of "{name}" — finished steps are not redone',
         stages: 'Stages',
         running: 'Running',
+        logTitle: 'Run log',
         awaiting: 'Awaiting review',
         done: 'Done',
         failed: 'Failed',
@@ -278,7 +581,7 @@ window.__ModuleLoader__.load({
         submit: 'Submit changes',
         reviewChoice: 'Two ways out of this stop: hand the batch to this task\'s AI reviewer, or skip review and use the model\'s own answers.',
         waive: 'Skip review, use as is',
-        stop: '■ Stop',
+        stop: 'Stop',
         stopping: 'Stopping…',
         stopped: 'Stopped',
         stalled: 'The process behind this run is gone (stopped earlier, or the plugin restarted), so it will not move on.',
@@ -300,6 +603,7 @@ window.__ModuleLoader__.load({
         previewRange: 'Rows {a}–{b} of {n}',
         previewHits: '{n} matches',
         previewTruncated: 'Too large: preview holds the first {n} of {m} rows. Download for the rest',
+        previewHitsCap: 'Too many hits: showing the first {n} rows. Download for the rest',
         previewReadonly: 'Read-only · click a cell to copy',
         previewCopied: 'Copied: {text}',
         reportNote: 'The report is below; take the PDF for the file',
@@ -311,12 +615,13 @@ window.__ModuleLoader__.load({
           + 'mapping goes into the global alias table, so other ledgers with the same wording fold '
           + 'the same way. You can also skip it and run as is; those rows just lose the subject signal.',
         alignVouchers: '{n} vouchers',
+        alignProgress: '{picked}/{total} picked',
         alignPick: '— pick a standard subject —',
         alignApply: 'Save mapping and re-read',
         alignSkip: 'Skip, start anyway',
         alignFailed: 'Could not save the mapping',
         rows: 'rows',
-        empty: 'Pick a task, or create one.',
+        empty: 'Pick a workspace, or create one.',
         connecting: 'Connecting to the workbench (a few seconds right after the app starts)…',
         envTab: 'Setup',
         envTitle: 'Environment',
@@ -348,6 +653,12 @@ window.__ModuleLoader__.load({
         envAlready: 'ready',
         envConfirmTip: 'About to run: ',
         envStart: 'Start',
+        envInstallAll: 'One-click install',
+        envInstallAllHint: 'runs the missing steps in order, no clicking one by one',
+        envInstallAllDone: 'all five steps are ready',
+        envInstallAllLeft: '{n} step(s) missing',
+        envInstallCta: 'Install now',
+        envManual: 'or install one step at a time (ready steps are skipped)',
         envCancel: 'Cancel',
         envStop: 'Abort',
         envCancelled: 'Aborted',
@@ -356,6 +667,7 @@ window.__ModuleLoader__.load({
         envDo_base: 'install base requirements (~2 minutes)',
         envDo_nn: 'install model packages (torch + transformers, per mode and index above)',
         envDo_model: 'download daijiaoshou/hajishou-V2.0 from ModelScope',
+        envDo_all: 'run the missing steps in order (Python → venv → packages → model; you can leave this page)',
         back: 'Back',
         sectionConfig: 'Setup',
         sectionFeature: 'Features',
@@ -363,22 +675,28 @@ window.__ModuleLoader__.load({
         open: 'Open',
         fix: 'Fix',
         connectingShort: 'checking',
+        envSpecPython: 'Interpreter',
+        envSpecVenv: 'Virtual env',
+        envSpecTorch: 'Model deps',
         cardEnv: 'Environment not ready',
-        cardNoTask: 'No task yet',
-        cardNoTaskHint: 'Create a task first — its ledger is what every feature reads',
+        cardNoTask: 'No workspace yet',
+        cardNoTaskHint: 'Create a workspace first — its datasets are what every feature reads',
         cardBlocked: 'Dependencies pending',
         cardDeps: 'Finish first: ',
         cardReady: 'Ready',
-        taskTab: 'Tasks',
-        taskNew: 'New task',
-        taskNewHint: 'Name it, then upload the ledger; it is parsed once on creation (columns, table, subject combos) and every feature reads that result',
+        cardOtherTask: 'Other workspace',
+        cardOtherTaskHint: 'This feature needs “{layer}”; workspace “{task}” does not carry it — add the data first.',
+        createForKind: 'Add {name} data',
+        taskTab: 'Workspaces',
+        taskNew: 'New workspace',
+        taskNewHint: 'Pick what the files are, upload them, map the required fields; the ledger is parsed once and every feature reads that result',
         taskList: 'Tasks',
         taskCurrent: 'Current task',
-        taskNone: 'No task yet',
-        taskNoneHint: 'One task holds one ledger and all four features share it. Another ledger means another task.',
-        taskCreate: 'Create task',
+        taskNone: 'No workspace yet',
+        taskNoneHint: 'One workspace holds one dataset per kind (ledger / bank / purchase); every feature runs on it.',
+        taskCreate: 'Create workspace',
         creating: 'Creating…',
-        taskName: 'Task name',
+        taskName: 'Workspace name',
         taskNameHint: 'e.g. November ledger',
         taskRuns: 'Runs',
         taskDeleteNote: 'Delete “{name}” for good? Its ledger, {n} run(s) and artifacts are removed — this cannot be undone.',
@@ -388,7 +706,7 @@ window.__ModuleLoader__.load({
         trashPurgeSure: 'Empty it',
         trashPurged: 'Trash emptied, {size} freed',
         reviewSession: 'AI review session',
-        needTask: 'No task yet. Create one: it holds a ledger, and every feature runs on it.',
+        needTask: 'No workspace yet. Create one: it holds the datasets every feature reads.',
         useTask: 'Current task',
         use: 'Use',
         inUse: 'active',
@@ -396,7 +714,6 @@ window.__ModuleLoader__.load({
         save: 'Save',
         combo: 'Subject combos',
         comboNone: 'combos not computed',
-        comboRun: 'Recompute combos',
         search: 'Search items',
         more: 'not shown',
         why: 'Why review',
@@ -408,6 +725,57 @@ window.__ModuleLoader__.load({
         note: 'Reason (optional)',
         keep: 'keep default',
         loadFailed: 'Load failed',
+        uploadData: 'Upload data',
+        uploadAi: 'AI upload',
+        aiUploadTitle: 'AI upload',
+        aiUploadHint: 'Upload a whole batch without picking kinds; AI reads the files and proposes kind + mapping per group — you confirm before it joins the workspace.',
+        aiSelectHint: 'Pick files or a folder to start a batch; AI only proposes kind and mapping, it never writes the workspace.',
+        aiUploading: 'Uploading the batch…',
+        aiScanning: 'Scanning structure…',
+        aiResuming: 'Restoring the last AI upload batch…',
+        aiScanned: '{groups} group(s) / {sheets} sheet(s) detected',
+        aiScanNone: 'No usable field groups found — pick another batch or cancel.',
+        aiScanHint: 'Review the scan summary, then ask AI to configure.',
+        aiAskAi: 'Ask AI to configure',
+        aiAnalyzing: 'AI is configuring…',
+        aiAnalyzingHint: 'You can watch this workspace’s session; this page polls every 2s and picks up the result.',
+        aiTimeout: 'No AI result yet. Copy the instructions into this workspace’s session, or ask AI again.',
+        aiTimeoutChip: 'Timed out',
+        aiPromptTitle: 'Send these instructions to this workspace’s AI session:',
+        aiCopyPrompt: 'Copy instructions',
+        aiCopied: 'Copied',
+        aiReask: 'Ask AI again',
+        aiProposed: 'AI proposal received — please confirm',
+        aiProposedHint: 'AI only picks kinds and maps fields; data joins the workspace only when you click “Add to workspace”.',
+        aiConfigFailed: 'AI configuration failed',
+        aiCancel: 'Cancel upload',
+        aiNote: 'AI note',
+        aiHistory: 'History: {text}',
+        aiFromHistory: 'from history',
+        aiIgnoreHint: 'AI suggests ignoring this group',
+        aiGroupSummary: '{cols} cols · {sheets} sheets',
+        aiPendingProposed: 'An AI proposal is ready — confirm it before it joins the workspace ({n} files)',
+        aiPendingAnalyzing: 'AI is configuring the last batch ({n} files)',
+        aiPendingScanned: 'The last AI upload is scanned and waiting for AI configuration ({n} files)',
+        aiPendingUploaded: 'The last AI upload has not been scanned yet ({n} files)',
+        aiPendingView: 'Review proposal',
+        aiPendingContinue: 'Continue',
+        aiPendingDiscard: 'Discard',
+        editConfig: 'Edit fields',
+        configTitle: 'Edit field config',
+        configHint: 'Only kind and field mapping of existing groups can change; data, files and header rows stay fixed (create a new workspace to change data).',
+        configSave: 'Save config',
+        configSaved: 'Config updated — existing results need a rerun',
+        configLocked: 'A run is still active; wait for it to finish or stop it first',
+        configKind: 'Kind',
+        configFailed: 'Could not save config',
+        configNoGroups: 'No field groups to edit in this workspace',
+        configEmpty: 'This workspace has no data yet',
+        configHistoryHint: 'History hint',
+        configAutoHint: 'Auto hint',
+        runStale: 'Rerun needed',
+        runStaleHint: 'Config changed; existing results used the old config and must be rerun',
+        oldConfig: 'old config',
       },
     }
 
@@ -455,8 +823,10 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ ...payload, sid: getSessionId() }),
           }).then(read)
         },
-        upload(file) {
-          return fetch(`${API}/upload${qs({ name: file.name, sid: getSessionId() })}`, {
+        upload(file, taskId, batch) {
+          return fetch(`${API}/upload${qs({
+            name: file.name, task: taskId, batch: batch || '', sid: getSessionId(),
+          })}`, {
             method: 'POST',
             headers: { 'content-type': 'application/octet-stream' },
             body: file,
@@ -477,10 +847,6 @@ window.__ModuleLoader__.load({
     }
 
     // ── 小工具 ────────────────────────────────────────────────────────────
-
-    const STATUS_ICON = {
-      done: '✓', skipped: '↷', awaiting: '⏸', running: '●', failed: '✕', pending: '○',
-    }
 
     function statusWord(t, status) {
       if (status === 'done') return t('done')
@@ -504,6 +870,26 @@ window.__ModuleLoader__.load({
       if (status === 'running') return 1000
       if (status === 'awaiting_review') return 4000
       return 0
+    }
+
+    /** 运行是不是基于旧配置（老任务缺 config_rev 按 0 比）。 */
+    function runIsStale(task, run) {
+      if (!run) return false
+      const taskRev = Number(task?.config_rev ?? 0) || 0
+      const runRev = Number(run?.config_rev ?? 0) || 0
+      return runRev !== taskRev
+    }
+
+    /** 工作区有没有未结束的运行（created / running / awaiting_review）。 */
+    function hasActiveRun(task, jobs) {
+      const busy = (status) => status === 'created' || status === 'running'
+        || status === 'awaiting_review'
+      if (!task) return false
+      if ((jobs || []).some((job) => job?.task === task.id && (busy(job.status)
+        || (Array.isArray(job.features) && job.features.some((f) => busy(f.status)))))) {
+        return true
+      }
+      return Object.values(task.runs || {}).some((run) => busy(run?.status))
     }
 
     function fmtNumber(value) {
@@ -561,27 +947,49 @@ window.__ModuleLoader__.load({
  * 功能卡按序循环五种低饱和色，加功能不会花，也不会一片同色。 */
 
 .jw-root{
+  /* 语义色：只认 DSH 里已验证存在的 token，其余一律 color-mix 推导 */
   --jw-ink:var(--dsw-alias-label-primary);
   --jw-dim:var(--dsw-alias-label-secondary);
   --jw-line:color-mix(in srgb,var(--jw-ink) 9%,transparent);
   --jw-line-strong:color-mix(in srgb,var(--jw-ink) 16%,transparent);
   --jw-surface:var(--dsw-alias-bg-layer-1);
   --jw-sunken:color-mix(in srgb,var(--jw-ink) 3.5%,var(--dsw-alias-bg-base));
-  --jw-brand:color-mix(in srgb,#4c63c4 92%,var(--jw-ink) 8%);
+  --jw-brand:color-mix(in srgb,#4c63c4 95%,var(--jw-ink) 5%);
+  --jw-brand-2:color-mix(in srgb,#2f8f88 94%,var(--jw-ink) 6%);
   --jw-brand-soft:color-mix(in srgb,var(--jw-brand) 9%,transparent);
+  --jw-brand-line:color-mix(in srgb,var(--jw-brand) 38%,transparent);
+  --jw-brand-ring:color-mix(in srgb,var(--jw-brand) 55%,transparent);
   /* 状态色都掺一点中性灰：不复读系统色，也不会在浅底上发刺 */
-  --jw-good:color-mix(in srgb,var(--dsw-alias-state-success-primary) 88%,var(--jw-dim) 12%);
-  --jw-warn:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 75%,var(--jw-dim) 25%);
-  --jw-bad:color-mix(in srgb,var(--dsw-alias-state-error-primary) 90%,var(--jw-dim) 10%);
-  --jw-r:16px;
+  --jw-good:color-mix(in srgb,var(--dsw-alias-state-success-primary) 94%,var(--jw-dim) 6%);
+  --jw-warn:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 86%,var(--jw-dim) 14%);
+  --jw-bad:color-mix(in srgb,var(--dsw-alias-state-error-primary) 94%,var(--jw-dim) 6%);
+  --jw-good-soft:color-mix(in srgb,var(--jw-good) 9%,transparent);
+  --jw-warn-soft:color-mix(in srgb,var(--jw-warn) 10%,transparent);
+  --jw-bad-soft:color-mix(in srgb,var(--jw-bad) 9%,transparent);
+  /* 字号 / 行高：正文 14，卡标题 15，页标题 22 */
+  --jw-fs-11:11px;--jw-fs-12:12px;--jw-fs-13:13px;--jw-fs-14:14px;
+  --jw-fs-15:15px;--jw-fs-18:18px;--jw-fs-22:22px;
+  --jw-lh-tight:1.35;--jw-lh:1.6;--jw-lh-loose:1.75;
+  /* 字重 */
+  --jw-fw-regular:400;--jw-fw-medium:500;--jw-fw-semibold:600;--jw-fw-display:680;
+  /* 间距 */
+  --jw-s1:4px;--jw-s2:6px;--jw-s3:8px;--jw-s4:10px;--jw-s5:12px;
+  --jw-s6:16px;--jw-s7:20px;--jw-s8:24px;--jw-s9:32px;
+  /* 圆角 */
+  --jw-r-ctl:9px;--jw-r-row:12px;--jw-r-tile:14px;--jw-r:16px;--jw-r-pill:999px;
+  /* 阴影三级：静止 / 浮起 / 浮层与粘性头 */
   --jw-shadow:0 1px 2px color-mix(in srgb,var(--jw-ink) 3%,transparent),
     0 6px 16px -12px color-mix(in srgb,var(--jw-ink) 20%,transparent);
   --jw-lift:0 2px 6px color-mix(in srgb,var(--jw-ink) 5%,transparent),
     0 20px 40px -28px color-mix(in srgb,var(--jw-ink) 32%,transparent);
+  --jw-overlay:0 1px 2px color-mix(in srgb,var(--jw-ink) 4%,transparent),
+    0 12px 26px -16px color-mix(in srgb,var(--jw-ink) 30%,transparent);
+  /* 动效 */
   --jw-ease:cubic-bezier(.33,0,.2,1);
+  --jw-dur-fast:140ms;--jw-dur:220ms;--jw-dur-slow:380ms;
   display:flex;flex-direction:column;height:100%;min-height:0;
   background:var(--dsw-alias-bg-base);color:var(--jw-ink);
-  font-size:14px;line-height:1.65;letter-spacing:.005em;
+  font-size:var(--jw-fs-14);line-height:var(--jw-lh);letter-spacing:.005em;
 }
 
 /* ──  Basics  ─────────────────────────────────────────────────────── */
@@ -594,6 +1002,24 @@ window.__ModuleLoader__.load({
 .jw-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .jw-stack{display:flex;flex-direction:column;gap:14px}
 .jw-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:16px}
+/* 一键安装：从一排按钮里提出来，单独一条横幅（已就绪时收成灰底） */
+.jw-installbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  padding:14px 16px;margin-bottom:14px;border-radius:var(--jw-r-tile);
+  border:1px solid var(--jw-brand-line);
+  background:linear-gradient(120deg,color-mix(in srgb,var(--jw-brand) 12%,transparent),transparent 62%),
+    var(--jw-surface)}
+.jw-installbar.ok{border-color:color-mix(in srgb,var(--jw-good) 26%,var(--jw-line));
+  background:linear-gradient(120deg,color-mix(in srgb,var(--jw-good) 8%,transparent),transparent 62%),
+    var(--jw-surface)}
+.jw-installbar-icon{width:34px;height:34px;flex:none;border-radius:11px;
+  display:inline-flex;align-items:center;justify-content:center;
+  background:linear-gradient(135deg,color-mix(in srgb,var(--jw-brand) 86%,#fff 14%),var(--jw-brand));
+  color:#fff;box-shadow:0 8px 16px -10px var(--jw-brand)}
+.jw-installbar.ok .jw-installbar-icon{background:var(--jw-good);box-shadow:none}
+.jw-installbar-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.jw-installbar-text strong{font-size:15px;font-weight:650;line-height:1.3}
+.jw-installbar-left{font-size:12.5px;color:var(--jw-warn);white-space:nowrap}
+.jw-installbar-btn{min-height:36px;padding:6px 18px;font-size:13.5px}
 
 /* ──  页头：标题带一枚小印记，底边一道渐变收口  ─────────────────── */
 .jw-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:none;
@@ -790,21 +1216,152 @@ window.__ModuleLoader__.load({
   text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .jw-domain-head .jw-btn-tiny{min-height:24px;padding:1px 8px;font-size:11.5px}
 
-/* 新建任务第一步：选一层（选完才决定上传什么） */
-.jw-domcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
-.jw-domcard{display:flex;flex-direction:column;gap:4px;text-align:left;
-  padding:14px 16px;border:1px solid var(--jw-line);border-radius:14px;
-  background:var(--jw-surface);color:var(--jw-ink);font:inherit;cursor:pointer;
-  box-shadow:var(--jw-shadow);
-  transition:border-color .22s var(--jw-ease),box-shadow .22s var(--jw-ease),
-    transform .22s var(--jw-ease)}
-.jw-domcard:hover{transform:translateY(-2px);box-shadow:var(--jw-lift);
-  border-color:color-mix(in srgb,var(--jw-brand) 45%,var(--jw-line))}
-.jw-domcard.off{opacity:.62}
-.jw-domcard.off:hover{transform:none;box-shadow:var(--jw-shadow);border-color:var(--jw-line)}
-.jw-domcard-name{font-size:14px;font-weight:650}
-.jw-domcard-desc{font-size:12.5px;line-height:1.55;color:var(--jw-dim)}
-.jw-domcard-meta{font-size:12px;color:var(--jw-dim);margin-top:3px}
+/* ── 工作区里的资料卡（每类一份，最多一份）────────────────────────── */
+.jw-datalist{display:flex;flex-direction:column;gap:6px;margin:0 0 12px}
+.jw-datarow{display:flex;align-items:center;gap:9px;padding:9px 12px;
+  border:1px solid var(--jw-line);border-radius:10px;background:var(--jw-sunken);
+  min-width:0;font-size:13px}
+.jw-datarow-name{font-weight:640;white-space:nowrap;flex:none}
+/* 文件那一段吃掉所有余量并自己省略；统计永远不缩——流水一加十几份，
+   原来两边一起挤，"17 个字段"就被压成一列竖排的字 */
+.jw-datarow-files{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;min-width:0}
+.jw-datarow-stats{flex:none;white-space:nowrap;font-size:12.5px;color:var(--jw-dim);
+  font-variant-numeric:tabular-nums}
+/* 表清单：排成一张表（列对齐、行间有细线），默认只摆前几张 */
+.jw-sheets{margin-top:8px}
+.jw-sheets-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:2px}
+.jw-sheetrow{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;
+  gap:12px;align-items:center;padding:5px 2px;font-size:13px}
+.jw-sheetrow+.jw-sheetrow{border-top:1px solid var(--jw-line)}
+.jw-sheetrow-name{display:flex;align-items:center;gap:6px;min-width:0;cursor:pointer}
+.jw-sheetrow-name>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jw-sheetrow-head{display:flex;align-items:center;gap:6px;color:var(--jw-dim);
+  font-size:12.5px;white-space:nowrap}
+.jw-sheetrow-head .jw-input{width:64px;min-height:28px;padding:2px 8px}
+.jw-sheetrow-flags{display:flex;align-items:center;gap:6px}
+.jw-sheetrow-cols{color:var(--jw-dim);font-size:12.5px;text-align:right;
+  white-space:nowrap;min-width:56px}
+.jw-sheetrow.off{opacity:.6}
+.jw-optbtn{margin-top:6px}
+.jw-map-sample{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* ── 资料 / 功能：同一块板上的两行 ───────────────────────────────
+   两行共用 .jw-grid（4 列、8px 缝），所以资料格和功能卡左右对得齐：
+   一眼看得出「这条流水喂给哪个功能」。加资料收成标题右边一颗小按钮，
+   不再单独占一格——资料最多三份，那一格多半时间是空的。 */
+.jw-board{display:flex;flex-direction:column;gap:8px}
+.jw-board-head{display:flex;align-items:center;gap:10px;min-width:0}
+.jw-board-head>.jw-section{flex:1;min-width:0;margin:0}
+.jw-board-count{font-size:11.5px;font-weight:500;letter-spacing:0;color:var(--jw-dim);
+  padding:1px 7px;border-radius:999px;background:var(--jw-sunken);
+  border:1px solid var(--jw-line);white-space:nowrap}
+.jw-board-add{min-height:26px;padding:1px 10px;font-size:12px;border-radius:8px;
+  color:var(--jw-brand);border-color:color-mix(in srgb,var(--jw-brand) 30%,transparent);
+  background:var(--jw-brand-soft)}
+.jw-board-add:hover:enabled{color:var(--jw-brand);
+  border-color:color-mix(in srgb,var(--jw-brand) 52%,transparent);
+  background:color-mix(in srgb,var(--jw-brand) 16%,transparent)}
+/* 说明退成一行小字：它是注解，不是内容 */
+.jw-board-note{font-size:12px;line-height:1.55;color:var(--jw-dim);margin:0}
+.jw-board-empty{padding:14px 12px;border:1px dashed var(--jw-line-strong);
+  border-radius:12px;color:var(--jw-dim);font-size:12.5px;text-align:center}
+/* 资料格：尺寸与功能卡一致（76px 高、14px 圆角、同一套列宽），
+   但底色带一点它那个类型的色、图标块实心——资料是数据，不是可以点的动作。
+   左边那条竖线留给功能卡：有没有竖线，就是「数据 / 动作」的区别。 */
+.jw-datatile{--jw-tone:var(--jw-brand);
+  position:relative;display:flex;align-items:center;gap:10px;min-width:0;
+  box-sizing:border-box;width:100%;
+  min-height:76px;padding:12px 12px 12px 14px;
+  border:1px solid color-mix(in srgb,var(--jw-tone) 30%,var(--jw-line));
+  border-radius:14px;
+  background:
+    linear-gradient(135deg,color-mix(in srgb,var(--jw-tone) 16%,transparent),
+      color-mix(in srgb,var(--jw-tone) 5%,transparent) 64%,transparent),
+    var(--jw-surface);
+  box-shadow:0 1px 2px color-mix(in srgb,var(--jw-ink) 3%,transparent),
+    0 10px 22px -20px color-mix(in srgb,var(--jw-tone) 55%,transparent)}
+.jw-datatile.kind-bank{--jw-tone:color-mix(in srgb,#2f8f88 94%,var(--jw-ink) 6%)}
+.jw-datatile.kind-purchase{--jw-tone:color-mix(in srgb,#c08a3e 94%,var(--jw-ink) 6%)}
+.jw-datatile>.jw-tile-icon{width:32px;height:32px;border-radius:10px;color:#fff;
+  border-color:transparent;
+  background:linear-gradient(135deg,
+    color-mix(in srgb,var(--jw-tone) 84%,#fff 16%),var(--jw-tone));
+  box-shadow:0 6px 14px -10px color-mix(in srgb,var(--jw-tone) 90%,transparent)}
+.jw-datatile>.jw-tile-body{flex:1;gap:3px}
+.jw-datatile .jw-tile-title{font-size:14px}
+.jw-datatile-meta{font-size:11.5px;line-height:1.5;color:var(--jw-dim);
+  font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;max-width:calc(100% - 24px)}
+/* 新建工作区：名字和按钮同一行 */
+.jw-newrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:6px 0 10px}
+.jw-newrow-label{display:flex;align-items:center;gap:8px;flex:1;min-width:0;max-width:520px}
+.jw-newrow-label .jw-input{flex:1;min-width:180px}
+/* 资料空态：一条状态 + 一个动作。原来竖着摆三行、撑到 370px 高，把下面的
+   功能区整个挤出首屏——而空工作区恰恰是功能都还不能跑的时候，更该一眼看到。 */
+.jw-dataempty{display:flex;align-items:center;gap:14px;padding:14px 16px;
+  border:1px dashed color-mix(in srgb,var(--jw-brand) 32%,var(--jw-line-strong));
+  border-radius:14px;
+  background:
+    linear-gradient(120deg,color-mix(in srgb,var(--jw-brand) 6%,transparent),transparent 60%),
+    color-mix(in srgb,var(--jw-surface) 82%,transparent)}
+.jw-dataempty-text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.jw-dataempty-title{color:var(--jw-ink);font-size:13.5px;font-weight:600}
+.jw-dataempty-hint{color:var(--jw-dim);font-size:12.5px;line-height:1.5}
+.jw-dataempty .jw-btn{flex:none}
+@media (max-width:720px){
+  .jw-dataempty{flex-wrap:wrap}
+  .jw-dataempty .jw-btn{width:100%}}
+.jw-section-label{font-size:12px;font-weight:600;color:var(--jw-dim);
+  margin:2px 0 8px;letter-spacing:.01em}
+.jw-dropzone{margin-top:10px}
+.jw-dropzone .jw-drop{margin-top:0}
+/* 四步进度：给它一条自己的带子，别和标题、名称输入挤在同一片。
+   选择器带上 .jw-stepper：那条规则定义在后面，同优先级会把 margin/padding 吃掉。 */
+.jw-stepper.jw-flow{margin:4px 0 18px;padding:12px 16px;border-radius:12px;
+  background:var(--jw-sunken);border:1px solid var(--jw-line)}
+.jw-stepper.jw-flow .jw-stepnode{font-variant-numeric:tabular-nums}
+/* 科目对齐：一条一行，行与行之间靠线分开；选中几条直接写在标题右边 */
+.jw-alignhint{margin:0 0 12px;max-width:78ch}
+.jw-alignlist{border:1px solid var(--jw-line);border-radius:12px;overflow:hidden}
+.jw-alignrow{display:grid;grid-template-columns:minmax(0,1.3fr) auto minmax(200px,300px);
+  gap:12px;align-items:center;padding:10px 12px}
+.jw-alignrow+.jw-alignrow{border-top:1px solid var(--jw-line)}
+.jw-alignrow-name{display:flex;flex-direction:column;gap:1px;min-width:0}
+.jw-alignrow-n{white-space:nowrap}
+/* 流水某张表展开后的映射：往里缩一格并挂一条竖线，看得出属于哪张表 */
+.jw-banksheet>.jw-map{margin:8px 0 12px 26px;padding-left:14px;
+  border-left:2px solid var(--jw-line)}
+
+/* 新建工作区第一步：选这批文件是什么资料。
+   做成一行一条而不是卡片墙：类型会跟着功能一起变多（存货、发票…），卡片一多就铺成
+   一片；行式列表加多少条都还是一张表。 */
+.jw-kindlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));
+  gap:8px;align-items:start}
+.jw-kindrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;
+  padding:11px 13px;border:1px solid var(--jw-line);border-radius:12px;
+  background:var(--jw-surface);color:var(--jw-ink);font:inherit;text-align:left;
+  cursor:pointer;min-width:0;
+  transition:border-color .18s var(--jw-ease),background .18s var(--jw-ease),
+    box-shadow .18s var(--jw-ease)}
+.jw-kindrow:hover:enabled{border-color:color-mix(in srgb,var(--jw-brand) 45%,var(--jw-line));
+  box-shadow:var(--jw-shadow)}
+.jw-kindrow-main{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
+.jw-kindrow-main>.jw-icon{color:var(--jw-brand);flex:none}
+.jw-kindrow-name{font-size:13.5px;font-weight:640;white-space:nowrap;flex:none;
+  overflow:hidden;text-overflow:ellipsis}
+.jw-kindrow-meta{font-size:12px;color:var(--jw-dim);white-space:nowrap;
+  min-width:0;overflow:hidden;text-overflow:ellipsis}
+.jw-kindrow-side{display:flex;align-items:center;gap:6px;color:var(--jw-dim);flex:none}
+.jw-kindrow.sel{border-color:var(--jw-brand);background:var(--jw-brand-soft);
+  box-shadow:0 0 0 1px var(--jw-brand) inset}
+.jw-kindrow.sel .jw-kindrow-name{color:var(--jw-brand)}
+.jw-kindrow.sel .jw-kindrow-side{color:var(--jw-brand)}
+.jw-kindrow.off{opacity:.55;cursor:default}
+.jw-kindrow.dead{background:var(--jw-sunken)}
+/* 只有选中的那一行展开写清要认哪些列：每行都写就成了另一堵墙 */
+.jw-kindrow-hint{flex-basis:100%;display:flex;align-items:flex-start;gap:6px;
+  font-size:12.5px;line-height:1.6;color:var(--jw-dim)}
+.jw-kindrow-hint>.jw-icon{margin-top:3px;color:var(--jw-brand);flex:none}
 
 /* ──  功能卡：横向紧凑一块，一行能放四个，加功能只多一行  ─────────
    高度约 70px：图标在左、名字与状态在右；颜色按序循环，靠左一条竖线认功能。
@@ -815,7 +1372,7 @@ window.__ModuleLoader__.load({
 @media (max-width:820px){.jw-grid{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}}
 .jw-tile{--jw-tone:var(--jw-brand);
   position:relative;display:flex;flex-direction:row;align-items:center;gap:8px;
-  text-align:left;min-height:0;max-width:300px;padding:12px 11px 12px 15px;overflow:hidden;
+  text-align:left;min-height:0;padding:12px 11px 12px 15px;overflow:hidden;
   border:1px solid var(--jw-line);border-radius:14px;
   background:var(--jw-surface);color:var(--jw-ink);font:inherit;cursor:pointer;
   box-shadow:var(--jw-shadow);
@@ -844,11 +1401,11 @@ window.__ModuleLoader__.load({
   max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .jw-tile-body .jw-chip{margin-top:0;font-size:12px;padding:1px 8px}
 /* 五个一循环的低饱和色：加功能也不至于整页一个颜色 */
-.jw-tile:nth-child(5n+2){--jw-tone:color-mix(in srgb,#2f8f88 88%,var(--jw-ink) 12%)}
-.jw-tile:nth-child(5n+3){--jw-tone:color-mix(in srgb,#8a63b8 88%,var(--jw-ink) 12%)}
-.jw-tile:nth-child(5n+4){--jw-tone:color-mix(in srgb,#c08a3e 88%,var(--jw-ink) 12%)}
-.jw-tile:nth-child(5n+5){--jw-tone:color-mix(in srgb,#4a86b8 88%,var(--jw-ink) 12%)}
-/* 「还没建任务 / 依赖未完成」不是错误：颜色只留给状态胶囊 */
+.jw-tile:nth-child(5n+2){--jw-tone:color-mix(in srgb,#2f8f88 94%,var(--jw-ink) 6%)}
+.jw-tile:nth-child(5n+3){--jw-tone:color-mix(in srgb,#8a63b8 94%,var(--jw-ink) 6%)}
+.jw-tile:nth-child(5n+4){--jw-tone:color-mix(in srgb,#c08a3e 94%,var(--jw-ink) 6%)}
+.jw-tile:nth-child(5n+5){--jw-tone:color-mix(in srgb,#4a86b8 94%,var(--jw-ink) 6%)}
+/* 「还没建工作区 / 缺资料 / 依赖未完成」不是错误：颜色只留给状态胶囊 */
 .jw-tile.tone-warn .jw-tile-icon{background:color-mix(in srgb,var(--jw-tone) 12%,transparent);
   color:var(--jw-tone);border-color:color-mix(in srgb,var(--jw-tone) 22%,transparent)}
 .jw-tile.tone-good{--jw-tone:var(--jw-good)}
@@ -909,6 +1466,36 @@ window.__ModuleLoader__.load({
 .jw-runchip.failed{color:var(--jw-bad);font-weight:600;
   border-color:color-mix(in srgb,var(--jw-bad) 30%,transparent);
   background:color-mix(in srgb,var(--jw-bad) 8%,transparent)}
+.jw-runchip.stale{color:var(--jw-warn);font-weight:600;
+  border-color:color-mix(in srgb,var(--jw-warn) 34%,transparent);
+  background:color-mix(in srgb,var(--jw-warn) 10%,transparent)}
+.jw-runchip.stale::before{content:'↻'}
+.jw-datatile-edit{position:absolute;top:8px;right:8px;width:24px;min-width:24px;
+  height:24px;min-height:24px;padding:0;border-radius:8px;color:var(--jw-dim);z-index:1}
+.jw-datatile-edit:hover:enabled{color:var(--jw-brand)}
+.jw-ai-panel{margin-top:10px;padding:12px 14px;border:1px solid var(--jw-line);
+  border-radius:12px;background:var(--jw-sunken);display:flex;flex-direction:column;gap:8px}
+.jw-ai-panel-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.jw-ai-summary{margin:0;padding-left:18px;font-size:12.5px;color:var(--jw-dim);
+  display:flex;flex-direction:column;gap:3px}
+.jw-ai-prompt{margin:0;padding:10px 12px;border:1px solid var(--jw-line);border-radius:10px;
+  background:var(--jw-surface);white-space:pre-wrap;word-break:break-word;
+  font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:12px;
+  line-height:1.55;max-height:240px;overflow:auto}
+.jw-ai-marks{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.jw-ai-mark{font-size:11.5px;padding:1px 8px;border-radius:999px;
+  border:1px solid color-mix(in srgb,var(--jw-warn) 32%,transparent);
+  background:color-mix(in srgb,var(--jw-warn) 9%,transparent);color:var(--jw-warn)}
+.jw-ai-mark.history{border-color:color-mix(in srgb,var(--jw-brand) 30%,transparent);
+  background:var(--jw-brand-soft);color:var(--jw-brand)}
+.jw-pending-list{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+.jw-pending-banner{align-items:center;gap:8px;padding:8px 12px;flex-wrap:wrap}
+.jw-pending-banner .jw-pending-text{font-size:12.5px;color:var(--jw-text);min-width:0;flex:1 1 220px}
+.jw-config-fields{display:grid;grid-template-columns:minmax(90px,1fr) minmax(160px,2fr);
+  gap:6px 10px;align-items:center;margin-top:8px}
+.jw-config-fields label{font-size:12.5px;color:var(--jw-dim)}
+.jw-config-fields select{width:100%}
+.jw-config-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
 
 /* ──  空状态：一张纸、一句话、一个明确的动作  ───────────────────── */
 .jw-empty{display:flex;flex-direction:column;align-items:center;gap:11px;
@@ -929,17 +1516,44 @@ window.__ModuleLoader__.load({
 .jw-empty .jw-btn{width:100%;margin-top:4px}
 
 /* ──  阶段链 / 配置步骤 / 表单  ───────────────────────────────────── */
-.jw-stages{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.jw-stage{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
-  border:1px solid var(--jw-line);background:var(--jw-sunken);
-  border-radius:999px;padding:3px 11px;font-size:12.5px}
-.jw-stage.done{border-color:color-mix(in srgb,var(--jw-good) 38%,transparent);
-  background:color-mix(in srgb,var(--jw-good) 9%,transparent);color:var(--jw-good)}
-.jw-stage.awaiting{border-color:color-mix(in srgb,var(--jw-warn) 45%,transparent);
-  background:color-mix(in srgb,var(--jw-warn) 10%,transparent);color:var(--jw-warn)}
-.jw-stage.failed{border-color:color-mix(in srgb,var(--jw-bad) 38%,transparent);
-  background:color-mix(in srgb,var(--jw-bad) 9%,transparent);color:var(--jw-bad)}
-.jw-stage.skipped{opacity:.55}
+/* 步骤条：节点 + 连接线。胶囊读起来像标签，流程要读得出先后与卡在哪一步。 */
+.jw-stepper{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:var(--jw-s4) 0}
+.jw-stepitem{display:flex;align-items:center;gap:var(--jw-s3);flex:1 1 150px;min-width:150px}
+.jw-stepnode{width:22px;height:22px;flex:none;border-radius:50%;display:flex;
+  align-items:center;justify-content:center;font-size:var(--jw-fs-11);
+  font-weight:var(--jw-fw-semibold);border:1.5px solid var(--jw-line-strong);
+  background:var(--jw-surface);color:var(--jw-dim);
+  transition:border-color var(--jw-dur) var(--jw-ease),
+    background var(--jw-dur) var(--jw-ease),color var(--jw-dur) var(--jw-ease)}
+.jw-stepbody{display:flex;flex-direction:column;gap:1px;min-width:0}
+.jw-steplabel{display:flex;align-items:center;gap:6px;font-size:var(--jw-fs-13);
+  font-weight:var(--jw-fw-medium);color:var(--jw-dim);line-height:var(--jw-lh-tight)}
+.jw-stepmeta{display:flex;gap:8px;font-size:var(--jw-fs-12);color:var(--jw-dim);opacity:.85}
+.jw-stepmeta:empty{display:none}
+.jw-stepconn{flex:1;min-width:16px;height:1px;margin:0 var(--jw-s3);
+  background:var(--jw-line-strong)}
+.jw-stepitem.done .jw-stepnode{border-color:color-mix(in srgb,var(--jw-good) 45%,transparent);
+  background:var(--jw-good-soft);color:var(--jw-good)}
+.jw-stepitem.done .jw-steplabel{color:var(--jw-ink)}
+.jw-stepitem.done .jw-stepconn{background:color-mix(in srgb,var(--jw-good) 40%,transparent)}
+.jw-stepitem.running .jw-stepnode{border-color:var(--jw-brand);color:var(--jw-brand);
+  background:var(--jw-brand-soft)}
+.jw-stepitem.running .jw-steplabel{color:var(--jw-ink);font-weight:var(--jw-fw-semibold)}
+.jw-stepitem.awaiting .jw-stepnode{border-color:color-mix(in srgb,var(--jw-warn) 55%,transparent);
+  background:var(--jw-warn-soft);color:var(--jw-warn);animation:jw-pulse 1.8s var(--jw-ease) infinite}
+.jw-stepitem.awaiting .jw-steplabel{color:var(--jw-ink);font-weight:var(--jw-fw-semibold)}
+.jw-stepitem.failed .jw-stepnode{border-color:color-mix(in srgb,var(--jw-bad) 45%,transparent);
+  background:var(--jw-bad-soft);color:var(--jw-bad)}
+.jw-stepitem.failed .jw-steplabel{color:var(--jw-bad)}
+.jw-stepitem.skipped{opacity:.55}
+@keyframes jw-pulse{
+  0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--jw-warn) 34%,transparent)}
+  50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--jw-warn) 0%,transparent)}}
+/* 窄屏改竖排：连接线在换行处没法画得干净，索性不画，靠间距读先后 */
+@media (max-width:720px){
+  .jw-stepper{flex-direction:column;gap:var(--jw-s3)}
+  .jw-stepitem{flex:1 1 auto;min-width:0}
+  .jw-stepconn{display:none}}
 .jw-dot{font-size:11px;color:var(--jw-dim)}
 .jw-dot.on{color:var(--jw-good)}
 .jw-tabs{display:flex;gap:2px;padding:0 16px;border-bottom:1px solid var(--jw-line);
@@ -951,11 +1565,32 @@ window.__ModuleLoader__.load({
 .jw-tab:hover{color:var(--jw-ink)}
 .jw-tab.on{color:var(--jw-brand);border-bottom-color:var(--jw-brand);font-weight:600}
 .jw-drop{display:block;border:1px dashed var(--jw-line-strong);border-radius:14px;
-  padding:22px;text-align:center;cursor:pointer;background:var(--jw-sunken);
+  padding:14px 16px;cursor:pointer;background:var(--jw-sunken);
   font-size:13.5px;
   transition:border-color .22s var(--jw-ease),background .22s var(--jw-ease)}
 .jw-drop:hover{border-color:var(--jw-brand);background:var(--jw-brand-soft)}
-.jw-map{display:grid;grid-template-columns:minmax(96px,140px) minmax(0,1fr) auto;
+/* 正在上传/读表：整块不接点击也不接拖拽，免得连点两次传两遍 */
+.jw-drop.busy{pointer-events:none;opacity:.78}
+.jw-drop.busy .jw-drop-mark{color:var(--jw-brand)}
+.jw-drop-alt{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+.jw-drop{cursor:pointer}
+.jw-drop-actions{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
+.jw-pickfolder{cursor:pointer}
+.jw-filecard{border:1px solid var(--jw-line);border-radius:12px;padding:10px 12px;
+  margin-top:10px;background:var(--jw-sunken)}
+/* 页脚：工作区名 + 创建按钮，上面一条细线把它和流程分开 */
+.jw-footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  margin-top:20px;padding-top:16px;border-top:1px solid var(--jw-line)}
+.jw-footer-name{display:flex;align-items:center;gap:8px;min-width:0}
+.jw-footer-name .jw-input{width:220px;max-width:100%}
+/* 一个输入角色一块：账务层只有一块，银行流水核对是两块（账 + 流水）。
+   分隔线用虚线，读起来是"同一张表单里的两段"，不是两个独立卡片。 */
+.jw-inputblock{border-top:1px dashed var(--jw-line-strong);padding-top:12px;margin-top:12px}
+.jw-inputblock:first-child{border-top:none;padding-top:0;margin-top:0}
+.jw-inputlist{margin-top:4px}
+/* 中间那列必须有下限：样本列原来按最长样本撑（auto），摘要一长就把下拉框挤成
+   一条缝——看起来像"配置被缩起来了"，点都没法点。样本该缩，别让控件缩。 */
+.jw-map{display:grid;grid-template-columns:minmax(96px,140px) minmax(200px,1.15fr) minmax(0,1fr);
   gap:8px 10px;align-items:center}
 .jw-map .jw-req{color:var(--jw-bad);margin-left:2px}
 /* 配置页第一行：已认出多少 / 还缺什么 / 展开调整。默认折叠，人只看结论。 */
@@ -971,17 +1606,8 @@ window.__ModuleLoader__.load({
 .jw-mode:hover{border-color:var(--jw-line-strong)}
 .jw-mode.on{border-color:var(--jw-brand);background:var(--jw-brand-soft);
   box-shadow:0 0 0 3px var(--jw-brand-soft)}
-.jw-step{display:flex;gap:10px;padding:10px 0;border-bottom:1px dashed var(--jw-line);
-  align-items:flex-start}
-.jw-step:last-child{border-bottom:0;padding-bottom:0}
-.jw-step-body{min-width:0;display:flex;flex-direction:column;gap:2px}
 .jw-step-title{font-weight:600;font-size:13px}
 .jw-step-hint{font-size:12px;line-height:1.5;color:var(--jw-warn)}
-.jw-step-no{width:23px;height:23px;flex:none;border-radius:50%;display:flex;
-  align-items:center;justify-content:center;font-size:12px;
-  border:1px solid var(--jw-line-strong);color:var(--jw-dim);background:var(--jw-sunken)}
-.jw-step-no.ok{border-color:color-mix(in srgb,var(--jw-good) 50%,transparent);
-  color:var(--jw-good);background:color-mix(in srgb,var(--jw-good) 10%,transparent)}
 .jw-confirm{display:flex;gap:8px;align-items:center;flex-wrap:wrap;
   margin-top:12px;padding:10px 12px;border-radius:12px;
   background:var(--jw-sunken);border:1px dashed var(--jw-line-strong);font-size:13px}
@@ -1089,7 +1715,391 @@ window.__ModuleLoader__.load({
 .jw-report-frame{display:block;width:100%;height:clamp(420px,72vh,980px);
   border:0;background:var(--jw-surface)}
 .jw-report-foot{display:flex;align-items:center;gap:10px;padding:7px 10px;
-  background:var(--jw-sunken);border-top:1px solid var(--jw-line)}`
+  background:var(--jw-sunken);border-top:1px solid var(--jw-line)}
+
+/* ──  全局基础：焦点环、滚动条、选中态、图标、骨架、入场  ─────────── */
+.jw-root ::selection{background:color-mix(in srgb,var(--jw-brand) 18%,transparent)}
+/* 焦点环统一：键盘走到哪都看得见（以前只有功能卡有） */
+.jw-root :focus-visible{outline:2px solid var(--jw-brand);outline-offset:2px}
+.jw-icon{display:block;flex:none}
+.jw-icon.spin{animation:jw-spin 1s linear infinite}
+@keyframes jw-spin{to{transform:rotate(360deg)}}
+/* 滚动条统一成细的、跟着线色走 */
+.jw-main,.jw-side,.jw-tablewrap,.jw-sheet-scroll,.jw-log{
+  scrollbar-width:thin;scrollbar-color:var(--jw-line-strong) transparent}
+/* 入场：只播一次（React 复用 DOM，轮询不会重播），不要用 key 强制重挂载 */
+.jw-main>*{animation:jw-rise var(--jw-dur-slow) var(--jw-ease) both}
+.jw-main>*:nth-child(2){animation-delay:40ms}
+.jw-main>*:nth-child(3){animation-delay:80ms}
+.jw-main>*:nth-child(4){animation-delay:120ms}
+.jw-main>*:nth-child(5){animation-delay:160ms}
+.jw-main>*:nth-child(6){animation-delay:200ms}
+@keyframes jw-rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+/* 骨架：连接中不摆一行字，摆三块正在读的形状 */
+.jw-skeleton{display:flex;flex-direction:column;gap:var(--jw-s4);
+  padding:18px 20px;border:1px solid var(--jw-line);border-radius:var(--jw-r);
+  background:var(--jw-surface);box-shadow:var(--jw-shadow)}
+.jw-skeleton-line{display:block;height:12px;border-radius:6px;
+  background:linear-gradient(90deg,var(--jw-sunken) 25%,
+    color-mix(in srgb,var(--jw-ink) 7%,var(--jw-surface)) 37%,var(--jw-sunken) 63%);
+  background-size:400% 100%;animation:jw-shimmer 1.4s ease-in-out infinite}
+.jw-skeleton-line:nth-child(1){width:38%}
+.jw-skeleton-line:nth-child(2){width:64%}
+.jw-skeleton-line:nth-child(3){width:52%}
+@keyframes jw-shimmer{from{background-position:100% 50%}to{background-position:0 50%}}
+/* 系统要求少动就都别动 */
+@media (prefers-reduced-motion:reduce){
+  .jw-root *,.jw-root *::before,.jw-root *::after{
+    animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
+/* ──  页头：路径胶囊 + 任务切换器 + 图标按钮  ─────────────────────── */
+.jw-head{gap:var(--jw-s3);padding:12px 22px;
+  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--jw-ink) 4%,transparent)}
+.jw-head::after{content:none}
+.jw-path{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);
+  font-size:var(--jw-fs-12);color:var(--jw-dim);padding:2px 10px;
+  border-radius:var(--jw-r-pill);background:var(--jw-sunken);
+  border:1px solid var(--jw-line);max-width:min(34vw,420px);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jw-switcher{position:relative;display:inline-flex;align-items:center}
+.jw-switcher>.jw-icon:first-child{position:absolute;left:9px;color:var(--jw-dim);pointer-events:none}
+.jw-switcher-caret{position:absolute;right:8px;color:var(--jw-dim);pointer-events:none}
+.jw-switcher-select{appearance:none;padding-left:28px;padding-right:26px;min-width:136px}
+/* 按钮里 icon + 文字：改成 flex 才不会一个偏上一个偏下 */
+.jw-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.jw-btn-hint{margin-left:0}
+
+/* ──  环境卡：三格规格  ─────────────────────────────────────────── */
+.jw-env{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--jw-s4) var(--jw-s5)}
+.jw-env-spec{display:flex;flex-direction:column;gap:3px;min-width:0;
+  padding:8px 11px;border:1px solid var(--jw-line);border-radius:var(--jw-r-ctl);
+  background:var(--jw-sunken)}
+.jw-env-spec-label{font-size:var(--jw-fs-11);color:var(--jw-dim);letter-spacing:.04em}
+.jw-env-spec-value{display:flex;align-items:center;gap:5px;
+  font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);
+  font-size:var(--jw-fs-13);color:var(--jw-ink);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:720px){.jw-env{grid-template-columns:minmax(0,1fr)}}
+
+/* ──  功能卡：图标块放大一点、竖条加粗、选中态带环  ─────────────── */
+.jw-tile{min-height:76px;padding:12px 12px 12px 16px;gap:var(--jw-s4)}
+.jw-tile::before{width:3px;top:12px;bottom:12px}
+.jw-tile-icon{width:32px;height:32px;border-radius:10px}
+.jw-tile.on{box-shadow:0 0 0 3px var(--jw-brand-soft),var(--jw-shadow)}
+
+/* ──  右栏：标题粘住、任务卡与 run chip 收一收  ─────────────────── */
+.jw-side-head{position:sticky;top:0;z-index:1;background:var(--jw-surface)}
+.jw-taskrow{padding:10px 10px 10px 14px}
+.jw-taskrow.on{box-shadow:var(--jw-shadow)}
+.jw-taskrow.on::before{width:3px}
+.jw-runchip::before,.jw-runchip.done::before,.jw-runchip.await::before,
+.jw-runchip.failed::before{content:none}
+.jw-runchip .jw-icon{opacity:.9}
+.jw-empty::before{content:none}
+.jw-empty-art{color:color-mix(in srgb,var(--jw-brand) 55%,var(--jw-dim));margin-bottom:2px}
+/* ──  作业头 / 状态徽标 / 运行进度 / 日志面板  ───────────────────── */
+.jw-jobhead{align-items:center;gap:var(--jw-s3)}
+.jw-jobid{padding:1px 7px;border-radius:6px;background:var(--jw-sunken);
+  border:1px solid var(--jw-line)}
+.jw-status{display:inline-flex;align-items:center;gap:5px;font-size:var(--jw-fs-12);
+  font-weight:var(--jw-fw-medium);line-height:1.7;padding:1px 9px;
+  border-radius:var(--jw-r-pill);border:1px solid var(--jw-line);
+  background:var(--jw-sunken);color:var(--jw-dim);white-space:nowrap}
+.jw-status.good{color:var(--jw-good);border-color:color-mix(in srgb,var(--jw-good) 35%,transparent);
+  background:var(--jw-good-soft)}
+.jw-status.warn{color:var(--jw-warn);border-color:color-mix(in srgb,var(--jw-warn) 38%,transparent);
+  background:var(--jw-warn-soft)}
+.jw-status.bad{color:var(--jw-bad);border-color:color-mix(in srgb,var(--jw-bad) 35%,transparent);
+  background:var(--jw-bad-soft)}
+.jw-status.brand{color:var(--jw-brand);border-color:var(--jw-brand-line);
+  background:var(--jw-brand-soft)}
+.jw-progress{margin-top:var(--jw-s5);display:flex;flex-direction:column;gap:var(--jw-s3)}
+.jw-progress-bar{height:3px;border-radius:2px;overflow:hidden;
+  background:color-mix(in srgb,var(--jw-ink) 6%,transparent)}
+.jw-progress-bar::after{content:'';display:block;width:34%;height:100%;border-radius:2px;
+  background:linear-gradient(90deg,var(--jw-brand),var(--jw-brand-2));
+  animation:jw-slide 1.5s var(--jw-ease) infinite}
+@keyframes jw-slide{from{transform:translateX(-100%)}to{transform:translateX(320%)}}
+.jw-progress-line{display:flex;align-items:center;gap:7px;font-size:var(--jw-fs-12);
+  color:var(--jw-dim)}
+.jw-terminal{margin-top:var(--jw-s5);border:1px solid var(--jw-line);
+  border-radius:var(--jw-r-row);overflow:hidden;background:var(--jw-sunken)}
+.jw-terminal-head{display:flex;align-items:center;gap:6px;padding:6px 10px;
+  font-size:var(--jw-fs-12);color:var(--jw-dim);border-bottom:1px solid var(--jw-line)}
+.jw-terminal .jw-log{border:0;border-radius:0;background:transparent;max-height:200px}
+/* 横幅统一带图标：图标在最左，文字自己换行 */
+.jw-banner{display:flex;align-items:flex-start;gap:8px}
+.jw-banner>.jw-icon{margin-top:2px}
+/* ──  复核表：置信度条、小账页、已改判行  ─────────────────────────── */
+/* 列宽交给 colgroup：原来 nth-child 的最小宽度和内容互相顶，窄屏就挤出卡片 */
+.jw-table td:nth-child(3),.jw-table td:nth-child(4),.jw-table td:nth-child(6){min-width:0}
+.jw-table td:nth-child(4){white-space:normal}
+.jw-reason{display:inline-block;font-size:var(--jw-fs-12);line-height:1.55;
+  padding:2px 8px;border-radius:8px;color:var(--jw-warn);background:var(--jw-warn-soft);
+  border-left:2px solid color-mix(in srgb,var(--jw-warn) 55%,transparent)}
+.jw-now{display:flex;flex-direction:column;gap:5px;align-items:flex-start}
+.jw-now-conf{display:flex;align-items:center;gap:6px}
+.jw-meter{display:inline-block;width:56px;height:4px;border-radius:2px;overflow:hidden;
+  flex:none;background:color-mix(in srgb,var(--jw-ink) 9%,transparent)}
+.jw-meter-fill{display:block;height:100%;border-radius:2px;background:var(--jw-dim)}
+.jw-meter.good .jw-meter-fill{background:var(--jw-good)}
+.jw-meter.warn .jw-meter-fill{background:var(--jw-warn)}
+.jw-meter.bad .jw-meter-fill{background:var(--jw-bad)}
+.jw-tabnum{font-variant-numeric:tabular-nums}
+.jw-ledger{display:flex;flex-direction:column;gap:2px}
+.jw-ledger-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;
+  gap:8px;align-items:baseline;font-size:var(--jw-fs-12);line-height:1.6}
+.jw-ledger-subject{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jw-ledger-side{font-size:var(--jw-fs-11);padding:0 5px;border-radius:5px;
+  background:var(--jw-sunken);color:var(--jw-dim)}
+.jw-ledger-side.debit{color:var(--jw-ink)}
+.jw-ledger-amount{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.jw-ledger-note{margin-left:4px;color:var(--jw-dim);font-size:var(--jw-fs-11)}
+.jw-ledger-raw{display:block;white-space:pre-wrap;color:var(--jw-dim)}
+/* 改过判的行整行标出来，扫一眼就知道哪几条已经动过手 */
+.jw-row-touched>td{background:color-mix(in srgb,var(--jw-brand) 5%,transparent)}
+.jw-row-touched>td:first-child{box-shadow:inset 2px 0 0 var(--jw-brand)}
+.jw-table tbody tr.jw-row-touched:hover>td{background:color-mix(in srgb,var(--jw-brand) 9%,transparent)}
+.jw-search{position:relative;display:inline-flex;align-items:center}
+.jw-search>.jw-icon{position:absolute;left:9px;color:var(--jw-dim);pointer-events:none}
+.jw-search-input{padding-left:28px;width:180px}
+/* ──  结果页：产物头、表格预览、报告框  ───────────────────────────── */
+.jw-sheet-head .jw-search{margin-left:auto;margin-bottom:5px}
+.jw-sheet-head .jw-search-input{width:190px}
+/* 斑马纹按行号奇偶给（虚拟滚动只渲一屏，nth-child 数不准） */
+.jw-sheet tbody tr.jw-sheet-odd td{background:color-mix(in srgb,var(--jw-ink) 2%,transparent)}
+.jw-sheet tbody tr:hover td{background:color-mix(in srgb,var(--jw-brand) 5%,transparent)}
+/* 表头与行号列吸住时给一点阴影，滚起来才分得清哪是表头 */
+.jw-sheet thead th{box-shadow:0 1px 0 var(--jw-line-strong),
+  0 8px 14px -12px color-mix(in srgb,var(--jw-ink) 34%,transparent)}
+.jw-sheet .jw-rn{box-shadow:inset 0 -1px 0 var(--jw-line),
+  3px 0 8px -6px color-mix(in srgb,var(--jw-ink) 28%,transparent)}
+.jw-sheet thead .jw-rn{box-shadow:0 1px 0 var(--jw-line-strong),
+  3px 0 8px -6px color-mix(in srgb,var(--jw-ink) 28%,transparent)}
+/* 复制过的格子闪一下，比一直挂着底色更像"刚点过" */
+.jw-sheet td.was-copied{animation:jw-flash 600ms var(--jw-ease)}
+@keyframes jw-flash{from{background:color-mix(in srgb,var(--jw-good) 34%,transparent)}
+  to{background:color-mix(in srgb,var(--jw-good) 14%,transparent)}}
+.jw-report{border-radius:var(--jw-r-row);box-shadow:var(--jw-shadow)}
+.jw-report-head{display:flex;align-items:center;gap:7px;padding:7px 10px;
+  background:var(--jw-sunken);border-bottom:1px solid var(--jw-line);
+  font-size:var(--jw-fs-12);color:var(--jw-dim)}
+.jw-report-name{color:var(--jw-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jw-report-foot{justify-content:flex-end}
+/* ──  新建工作区：资料卡片、拖拽上传、未使用列  ───────────────────── */
+.jw-domcard.off .jw-domcard-head>.jw-icon{color:var(--jw-dim)}
+/* 上传区压成一条：图标块 + 两行字。原来竖着摆三行，框里空得能跑马 */
+.jw-drop{display:flex;align-items:center;gap:14px;text-align:left}
+.jw-drop-mark{width:38px;height:38px;flex:none;border-radius:12px;display:flex;
+  align-items:center;justify-content:center;background:var(--jw-surface);
+  border:1px solid var(--jw-line);color:var(--jw-dim);
+  transition:color var(--jw-dur) var(--jw-ease),border-color var(--jw-dur) var(--jw-ease)}
+.jw-drop-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.jw-drop-title{font-size:13.5px;font-weight:600;color:var(--jw-ink)}
+.jw-drop:hover .jw-drop-mark,.jw-drop.drag .jw-drop-mark{color:var(--jw-brand);
+  border-color:color-mix(in srgb,var(--jw-brand) 40%,var(--jw-line))}
+.jw-drop.drag{border-color:var(--jw-brand);background:var(--jw-brand-soft)}
+/* 样例值等宽 + 截断：长摘要不该把选择器挤走 */
+.jw-map>.jw-muted.jw-small{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);
+  font-size:var(--jw-fs-12);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jw-unused{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.jw-unused-hint{flex-basis:100%;color:var(--jw-dim)}
+
+/* ──  环境配置页：纵向步骤条、模式卡图标  ─────────────────────────── */
+.jw-vsteps{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column}
+.jw-vstep{position:relative;display:flex;gap:var(--jw-s4);padding:0 0 14px}
+.jw-vstep:last-child{padding-bottom:0}
+.jw-vstep-node{width:22px;height:22px;flex:none;border-radius:50%;display:flex;
+  align-items:center;justify-content:center;font-size:var(--jw-fs-11);
+  font-weight:var(--jw-fw-semibold);border:1.5px solid var(--jw-line-strong);
+  background:var(--jw-surface);color:var(--jw-dim)}
+.jw-vstep.ok .jw-vstep-node{border-color:color-mix(in srgb,var(--jw-good) 45%,transparent);
+  background:var(--jw-good-soft);color:var(--jw-good)}
+.jw-vstep-conn{position:absolute;left:10.5px;top:26px;bottom:2px;width:1px;
+  background:var(--jw-line-strong)}
+.jw-vstep.ok .jw-vstep-conn{background:color-mix(in srgb,var(--jw-good) 35%,transparent)}
+.jw-vstep-body{min-width:0;display:flex;flex-direction:column;gap:2px}
+.jw-mode-head{display:flex;align-items:center;gap:7px}
+.jw-mode-head>.jw-icon{color:var(--jw-brand)}
+/* ──  色彩重音：品牌徽标、背景晕染、状态色上结构  ─────────────────── */
+/* 页头：徽标 + 一条带品牌味的底线 */
+.jw-head-brand{display:flex;align-items:center;gap:11px;min-width:0}
+.jw-title::before{content:none}
+.jw-mark{width:26px;height:26px;flex:none;border-radius:8px;display:flex;
+  align-items:center;justify-content:center;color:#fff;
+  background:linear-gradient(135deg,var(--jw-brand),var(--jw-brand-2));
+  box-shadow:0 2px 10px -4px color-mix(in srgb,var(--jw-brand) 75%,transparent)}
+.jw-head{border-bottom-color:color-mix(in srgb,var(--jw-brand) 16%,var(--jw-line))}
+/* 背景：极淡的品牌晕染，卡片才浮得出来（原来是白底白卡） */
+.jw-split{background:
+  radial-gradient(1100px 380px at 12% -8%,color-mix(in srgb,var(--jw-brand) 8%,transparent),transparent 62%),
+  radial-gradient(900px 320px at 100% 0%,color-mix(in srgb,var(--jw-brand-2) 6%,transparent),transparent 60%),
+  var(--jw-sunken)}
+/* 环境卡是首页唯一「配一次就不动」的东西：给它品牌淡底，当主卡 */
+.jw-env{background:
+  linear-gradient(120deg,color-mix(in srgb,var(--jw-brand) 7%,transparent),transparent 58%),
+  var(--jw-surface);
+  border-color:color-mix(in srgb,var(--jw-brand) 20%,var(--jw-line))}
+.jw-env::before{width:3px;opacity:.9}
+/* 功能卡：图标块底色加一档，hover 时整卡带一点 tone */
+.jw-tile-icon{background:color-mix(in srgb,var(--jw-tone) 16%,transparent);
+  border-color:color-mix(in srgb,var(--jw-tone) 30%,transparent)}
+.jw-tile:hover{background:color-mix(in srgb,var(--jw-tone) 4%,var(--jw-surface))}
+.jw-tile:hover .jw-tile-icon{background:color-mix(in srgb,var(--jw-tone) 22%,transparent)}
+/* 状态色上结构：节点实心、当前任务底色更明显、已改判行更显眼 */
+.jw-stepitem.done .jw-stepnode{background:var(--jw-good);border-color:var(--jw-good);
+  color:var(--dsw-alias-bg-base)}
+.jw-stepitem.awaiting .jw-stepnode{background:var(--jw-warn);border-color:var(--jw-warn);
+  color:var(--dsw-alias-bg-base)}
+.jw-stepitem.failed .jw-stepnode{background:var(--jw-bad);border-color:var(--jw-bad);
+  color:var(--dsw-alias-bg-base)}
+.jw-stepitem.done .jw-stepconn{background:color-mix(in srgb,var(--jw-good) 55%,transparent)}
+.jw-taskrow.on{background:color-mix(in srgb,var(--jw-brand) 8%,var(--jw-surface));
+  border-color:var(--jw-brand-line)}
+.jw-row-touched>td{background:color-mix(in srgb,var(--jw-brand) 8%,transparent)}
+.jw-btn-primary{box-shadow:0 1px 2px color-mix(in srgb,var(--jw-brand) 30%,transparent),
+  0 12px 22px -14px color-mix(in srgb,var(--jw-brand) 80%,transparent)}
+/* ──  氛围层：渐变晕染、玻璃质感、带色阴影  ───────────────────────── */
+/* 背景：一道自上而下的光。角落各抹一团会像污渍，一个方向才像光 */
+.jw-split{background:
+  linear-gradient(180deg,color-mix(in srgb,var(--jw-brand) 7%,transparent) 0%,
+    color-mix(in srgb,var(--jw-brand) 2.5%,transparent) 34%,transparent 58%),
+  var(--jw-sunken)}
+/* 页头：一条从左往右淡出的品牌带，标题放大一号 */
+.jw-head{background:
+  linear-gradient(90deg,color-mix(in srgb,var(--jw-brand) 11%,transparent),transparent 44%),
+  var(--dsw-alias-bg-base);
+  border-bottom-color:color-mix(in srgb,var(--jw-brand) 24%,var(--jw-line))}
+.jw-title{font-size:var(--jw-fs-22);font-weight:var(--jw-fw-display)}
+.jw-mark{width:30px;height:30px;border-radius:9px;
+  box-shadow:0 2px 12px -3px color-mix(in srgb,var(--jw-brand) 85%,transparent)}
+/* 卡片：半透明 + 顶部一线高光 + 带品牌味的阴影；支持才上毛玻璃 */
+.jw-card,.jw-side-card{
+  background:
+    linear-gradient(180deg,color-mix(in srgb,var(--jw-ink) 2.5%,transparent),transparent 38%),
+    color-mix(in srgb,var(--jw-surface) 92%,transparent);
+  border-color:color-mix(in srgb,var(--jw-ink) 10%,transparent);
+  box-shadow:0 1px 2px color-mix(in srgb,var(--jw-ink) 4%,transparent),
+    0 14px 30px -20px color-mix(in srgb,var(--jw-brand) 45%,transparent)}
+@supports ((backdrop-filter:blur(2px)) or (-webkit-backdrop-filter:blur(2px))){
+  .jw-card,.jw-side-card{
+    -webkit-backdrop-filter:blur(10px) saturate(1.15);
+    backdrop-filter:blur(10px) saturate(1.15)}
+}
+/* 功能卡：图标块渐变、竖条渐变、hover 抬得更高并带自己那个色的光 */
+.jw-tile{border-color:color-mix(in srgb,var(--jw-tone) 18%,var(--jw-line))}
+.jw-tile-icon{background:linear-gradient(135deg,
+  color-mix(in srgb,var(--jw-tone) 24%,transparent),
+  color-mix(in srgb,var(--jw-tone) 9%,transparent));
+  border-color:color-mix(in srgb,var(--jw-tone) 34%,transparent)}
+.jw-tile::before{background:linear-gradient(180deg,var(--jw-tone),
+  color-mix(in srgb,var(--jw-tone) 18%,transparent))}
+.jw-tile:hover{transform:translateY(-3px);
+  border-color:color-mix(in srgb,var(--jw-tone) 48%,var(--jw-line));
+  box-shadow:0 2px 6px color-mix(in srgb,var(--jw-ink) 5%,transparent),
+    0 18px 34px -22px color-mix(in srgb,var(--jw-tone) 75%,transparent)}
+.jw-tile:hover .jw-tile-icon{background:linear-gradient(135deg,
+  color-mix(in srgb,var(--jw-tone) 34%,transparent),
+  color-mix(in srgb,var(--jw-tone) 14%,transparent))}
+/* 主按钮：斜向渐变 + 更实的光 */
+.jw-btn-primary{background:linear-gradient(135deg,
+  color-mix(in srgb,var(--jw-brand) 86%,#fff 14%),var(--jw-brand));
+  box-shadow:0 1px 2px color-mix(in srgb,var(--jw-brand) 35%,transparent),
+    0 14px 26px -14px color-mix(in srgb,var(--jw-brand) 88%,transparent)}
+.jw-btn-primary:hover:enabled{background:linear-gradient(135deg,
+  color-mix(in srgb,var(--jw-brand) 78%,#fff 22%),
+  color-mix(in srgb,var(--jw-brand) 94%,var(--jw-ink) 6%))}
+/* 步骤条：已完成的连接线走渐变 */
+.jw-stepitem.done .jw-stepconn{background:linear-gradient(90deg,var(--jw-good),
+  color-mix(in srgb,var(--jw-good) 28%,transparent))}
+/* 当前任务：品牌淡底 + 带品牌味的阴影 */
+.jw-taskrow.on{background:
+  linear-gradient(120deg,color-mix(in srgb,var(--jw-brand) 13%,transparent),transparent 62%),
+  var(--jw-surface);
+  box-shadow:0 10px 24px -20px color-mix(in srgb,var(--jw-brand) 85%,transparent)}
+/* 置信度条：填充走渐变 */
+.jw-meter.good .jw-meter-fill{background:linear-gradient(90deg,
+  color-mix(in srgb,var(--jw-good) 50%,transparent),var(--jw-good))}
+.jw-meter.warn .jw-meter-fill{background:linear-gradient(90deg,
+  color-mix(in srgb,var(--jw-warn) 50%,transparent),var(--jw-warn))}
+.jw-meter.bad .jw-meter-fill{background:linear-gradient(90deg,
+  color-mix(in srgb,var(--jw-bad) 50%,transparent),var(--jw-bad))}
+/* 环境卡：主卡再实一点 */
+.jw-env{background:
+  linear-gradient(90deg,color-mix(in srgb,var(--jw-brand) 9%,transparent),transparent 46%),
+  color-mix(in srgb,var(--jw-surface) 92%,transparent);
+  border-color:color-mix(in srgb,var(--jw-brand) 26%,var(--jw-line))}
+/* 环境就绪之后收成一条状态条：首页首屏要让给「资料」 */
+.jw-env.jw-env-compact{padding:11px 16px}
+.jw-env.jw-env-compact>header{margin-bottom:0}
+.jw-env-sum{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);
+  font-size:12.5px;color:var(--jw-dim);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;min-width:0}`
+
+    // ── 图标 ──────────────────────────────────────────────────────────────
+    /**
+     * 一套内联线性图标：24 视框、1.6 描边、圆头圆角，和侧栏那个图标的画法一致，
+     * 所以整套看下来是一家人。不引图标库、不发网络请求——插件装在不可构建的目录里，
+     * 多一个依赖就多一份装不上的风险。
+     */
+    const ICONS = {
+      plus: 'M12 5v14M5 12h14',
+      refresh: 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4v4.5H15',
+      'chevron-left': 'M14.5 6.5L9 12l5.5 5.5',
+      'chevron-right': 'M9.5 6.5L15 12l-5.5 5.5',
+      'chevron-down': 'M6.5 9.5L12 15l5.5-5.5',
+      'panel-right': 'M4 5.5h16v13H4zM15 5.5v13',
+      play: 'M8.5 5.8v12.4L19 12z',
+      stop: 'M7.5 7.5h9v9h-9z',
+      check: 'M5 12.5l4.5 4.5L19 7.5',
+      x: 'M6.5 6.5l11 11M17.5 6.5l-11 11',
+      pause: 'M9 6.5v11M15 6.5v11',
+      minus: 'M7 12h10',
+      bang: 'M12 6.5v7M12 16.8v.01',
+      alert: 'M12 4.5l8.5 14.5h-17zM12 10v4M12 17v.01',
+      info: 'M12 4.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM12 11v5M12 8v.01',
+      clock: 'M12 4.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM12 8.5V12l2.8 1.8',
+      file: 'M6.5 3.5h7l4 4v13h-11zM13.5 3.5v4h4',
+      folder: 'M4 6.5h5.5l2 2.5H20v10.5H4z',
+      sheet: 'M6.5 3.5h7l4 4v13h-11zM13.5 3.5v4h4M9 12h6M9 15.5h4',
+      table: 'M4 5.5h16v13H4zM4 10h16M9.5 5.5v13',
+      edit: 'M4.5 19.5h4l9.5-9.5-4-4-9.5 9.5zM13 6l4 4',
+      download: 'M12 4.5v11M7.5 11.5L12 16l4.5-4.5M5 19.5h14',
+      upload: 'M12 15.5V5M7.5 9.5L12 5l4.5 4.5M5 19.5h14',
+      search: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15.8 15.8L20 20',
+      trash: 'M4.5 7h15M10 7V4.5h4V7M6.5 7l1 12.5h9L17.5 7M10.5 11v5M13.5 11v5',
+      'rotate-ccw': 'M5 12a7 7 0 1 0 2.1-5M5 4.5V9h4.5',
+      'arrow-left': 'M19 12H6M11 6.5L5.5 12 11 17.5',
+      layers: 'M12 4.5l8 4.2-8 4.2-8-4.2zM4 12.8l8 4.2 8-4.2',
+      link: 'M10.5 13.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5l-1 1M13.5 10.5a3.5 3.5 0 0 0-5 0L6 13a3.5 3.5 0 0 0 5 5l1-1',
+      'shield-check': 'M12 3.8l7 2.4v5.4c0 4.2-2.8 7.4-7 8.6-4.2-1.2-7-4.4-7-8.6V6.2zM9 12l2.2 2.2L15.5 10',
+      bank: 'M12 4l8 5H4zM4 9h16M6.5 9v8M12 9v8M17.5 9v8M4 20h16',
+      calculator: 'M6.5 4h11v16h-11zM9.5 8h5M9.5 12h1.5M13 12h1.5M9.5 16h1.5M13 16h1.5',
+      sparkle: 'M12 4.5l1.5 4 4 1.5-4 1.5-1.5 4-1.5-4-4-1.5 4-1.5zM18.5 15.5l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z',
+      cpu: 'M8 8h8v8H8zM5 10h3M5 14h3M16 10h3M16 14h3M10 5v3M14 5v3M10 16v3M14 16v3',
+      zap: 'M13 4L6 13.5h5L10 20l7.5-9.5h-5z',
+      terminal: 'M5 6.5h14v11H5zM8.5 10l2 1.8-2 1.8M13 14h3',
+      circle: 'M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z',
+      loader: 'M12 4.5a7.5 7.5 0 1 0 7.5 7.5',
+    }
+
+    /** 图标只是装饰：文案与 title/aria-label 留在按钮上，屏幕阅读器不读它。 */
+    function Icon({ name, size = 16, className }) {
+      return h('svg', {
+        className: className ? `jw-icon ${className}` : 'jw-icon',
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.6,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        'data-icon': name,
+      }, h('path', { d: ICONS[name] || ICONS.table }))
+    }
 
     // ── 组件 ──────────────────────────────────────────────────────────────
 
@@ -1097,23 +2107,38 @@ window.__ModuleLoader__.load({
       return h('style', { 'data-plugin': NS }, CSS)
     }
 
+    /** 步骤节点：完成打勾、在跑转圈、等你复核停下来、失败打叉、没轮到给序号。 */
+    function stepNode(status, index) {
+      if (status === 'done') return h(Icon, { name: 'check', size: 13 })
+      if (status === 'running') return h(Icon, { name: 'loader', size: 13, className: 'spin' })
+      if (status === 'awaiting') return h(Icon, { name: 'pause', size: 13 })
+      if (status === 'failed') return h(Icon, { name: 'x', size: 13 })
+      if (status === 'skipped') return h(Icon, { name: 'minus', size: 13 })
+      return String(index + 1)
+    }
+
     function Stages({ chain, t }) {
       if (!chain.length) return null
-      return h('div', { className: 'jw-stages' },
-        chain.map((stage) => {
+      return h('ol', { className: 'jw-stepper' },
+        chain.map((stage, index) => {
           const status = stage.status || 'pending'
           const label = status === 'awaiting' ? t('awaiting') : statusWord(t, mapStatus(status))
-          return h('span', {
+          return h('li', {
             key: stage.id,
-            className: `jw-stage ${status}`,
+            className: `jw-stepitem jw-stage ${status}`,
             title: stage.note || '',
           },
-          h('span', { className: 'jw-dot' }, STATUS_ICON[status] || '○'),
-          h('span', null, stage.title || stage.id),
-          stage.actor === 'ai' && h('span', { className: 'jw-tag' }, t('reviewTag')),
-          stage.count ? h('span', { className: 'jw-muted' }, `${stage.count} ${t('todo')}`) : null,
-          stage.elapsed ? h('span', { className: 'jw-muted jw-small' }, `${stage.elapsed}s`) : null,
-          status === 'failed' ? h('span', { className: 'jw-muted jw-small' }, label) : null)
+          h('span', { className: 'jw-stepnode', 'aria-hidden': 'true' }, stepNode(status, index)),
+          h('span', { className: 'jw-stepbody' },
+            h('span', { className: 'jw-steplabel' },
+              stage.title || stage.id,
+              stage.actor === 'ai' && h('span', { className: 'jw-tag' }, t('reviewTag'))),
+            h('span', { className: 'jw-stepmeta' },
+              stage.count ? `${stage.count} ${t('todo')}` : null,
+              stage.elapsed ? `${stage.elapsed}s` : null,
+              status === 'failed' ? label : null)),
+          index < chain.length - 1
+            && h('span', { className: 'jw-stepconn', 'aria-hidden': 'true' }))
         }))
     }
 
@@ -1143,6 +2168,76 @@ window.__ModuleLoader__.load({
     /** 单值渲染：数字带千分位，其余原样（金额按原样打印会读错位）。 */
     function cellValue(value) {
       return typeof value === 'number' ? fmtNumber(value) : String(value)
+    }
+
+    /** 分录行解析成「科目 | 方向 | 金额」；认不出的写法原样回退，不猜。 */
+    const LEDGER_RE = /^(.+?)\s+(借|贷)\s+([-\d.,]+)(（.*）)?$/
+
+    function parseEntry(line) {
+      const hit = LEDGER_RE.exec(String(line ?? '').trim())
+      if (!hit) return null
+      return { subject: hit[1], side: hit[2], amount: hit[3], note: hit[4] || '' }
+    }
+
+    /**
+     * 置信度条：宽度就是校准概率，颜色跟着「高 / 中 / 低」走。
+     * 没有概率就不画条——画一条长度不明的条比不画更糟。
+     */
+    function confidenceMeter(item) {
+      const raw = item?.['校准概率']
+      const prob = typeof raw === 'number' ? raw : Number(raw)
+      if (!Number.isFinite(prob)) return null
+      const level = String(item?.['置信度'] || '')
+      const tone = level.includes('高') ? 'good'
+        : level.includes('低') ? 'bad'
+          : level.includes('中') ? 'warn'
+            : prob >= 0.8 ? 'good' : prob >= 0.5 ? 'warn' : 'bad'
+      const width = Math.max(3, Math.min(100, Math.round(prob * 100)))
+      return h('span', { className: `jw-meter ${tone}`, title: String(raw) },
+        h('span', { className: 'jw-meter-fill', style: { width: `${width}%` } }))
+    }
+
+    /** 分录一栏：能解析的排成小账页（借贷分栏、金额右对齐），解析不了的原样列出。 */
+    function entriesCell(item) {
+      const lines = Array.isArray(item['分录']) ? item['分录'] : []
+      if (!lines.length) {
+        return h('span', { className: 'jw-muted jw-small' },
+          String(item['摘要'] || '').slice(0, 80))
+      }
+      return h('div', { className: 'jw-ledger' },
+        lines.map((line, index) => {
+          const parsed = parseEntry(line)
+          // 原始串留在 title 上：悬停能看到它原本怎么写的，也好对着账查
+          if (!parsed) {
+            return h('div', {
+              key: index, className: 'jw-ledger-row jw-ledger-raw', title: String(line),
+            }, String(line))
+          }
+          return h('div', { key: index, className: 'jw-ledger-row', title: String(line) },
+            h('span', { className: 'jw-ledger-subject' }, parsed.subject),
+            h('span', {
+              className: `jw-ledger-side ${parsed.side === '借' ? 'debit' : 'credit'}`,
+            }, parsed.side),
+            h('span', { className: 'jw-ledger-amount' },
+              parsed.amount,
+              parsed.note && h('span', { className: 'jw-ledger-note' }, parsed.note)))
+        }))
+    }
+
+    /** 现状一栏：桶 + 置信度（文字 + 条 + 概率），不再拼成一行让人自己拆。 */
+    function currentCell(item, now) {
+      const level = item['置信度']
+      const prob = item['校准概率']
+      const meter = confidenceMeter(item)
+      return h('div', { className: 'jw-now' },
+        now ? h('span', { className: 'jw-chip' }, now)
+          : h('span', { className: 'jw-muted' }, '—'),
+        (level || meter || prob != null) && h('div', { className: 'jw-now-conf' },
+          level ? h('span', { className: 'jw-small jw-muted' }, level) : null,
+          meter,
+          prob != null
+            ? h('span', { className: 'jw-small jw-muted jw-tabnum' }, String(prob))
+            : null))
     }
 
     function ReviewTable({ review, submitted, t, onSubmit, onWaive, onWake, busy }) {
@@ -1182,19 +2277,27 @@ window.__ModuleLoader__.load({
           h('span', { className: 'jw-muted jw-small' }, `${review.title || review.stage}`),
           h('span', { className: 'jw-tag' }, `${review.total} ${t('todo')}`),
           h('span', { className: 'jw-spacer' }),
-          h('input', {
-            className: 'jw-input',
-            placeholder: t('search'),
-            value: query,
-            onChange: (event) => setQuery(event.target.value),
-            style: { width: 160 },
-          })),
+          h('div', { className: 'jw-search' },
+            h(Icon, { name: 'search', size: 14 }),
+            h('input', {
+              className: 'jw-input jw-search-input',
+              placeholder: t('search'),
+              value: query,
+              onChange: (event) => setQuery(event.target.value),
+            }))),
 
         review.help && h('p', { className: 'jw-muted jw-small', style: { whiteSpace: 'pre-wrap', marginTop: 0 } },
           review.help),
 
         h('div', { className: 'jw-tablewrap' },
           h('table', { className: 'jw-table' },
+            h('colgroup', null,
+              h('col', { style: { width: '16%' } }),
+              h('col', { style: { width: '17%' } }),
+              h('col', { style: { width: '27%' } }),
+              h('col', { style: { width: '14%' } }),
+              h('col', { style: { width: '13%' } }),
+              h('col', { style: { width: '13%' } })),
             h('thead', null, h('tr', null,
               h('th', null, review.key_name || 'key'),
               h('th', null, t('why')),
@@ -1208,27 +2311,26 @@ window.__ModuleLoader__.load({
               const edit = edits[key] || {}
               const selected = edit.value || submitted[key] || ''
               const now = currentValue(item)
-              return h('tr', { key },
+              // 改过判的行整行标出来：扫一眼就知道哪几条已经动过手
+              const touched = !!(edit.value && edit.value !== now) || !!done
+              const why = item['为什么要看'] || item['原因'] || ''
+              return h('tr', { key, className: touched ? 'jw-row-touched' : undefined },
                 h('td', null,
                   h('div', { className: 'jw-mono' }, key),
                   done && h('span', { className: 'jw-tag on' }, `${t('changed')} ${done}`)),
-                h('td', { className: 'jw-small' }, item['为什么要看'] || item['原因'] || ''),
                 h('td', null,
-                  Array.isArray(item['分录']) && item['分录'].length
-                    ? h('ul', { className: 'jw-entries jw-small' },
-                      item['分录'].map((line, index) => h('li', { key: index }, line)))
-                    : h('span', { className: 'jw-muted jw-small' },
-                      String(item['摘要'] || '').slice(0, 80)),
+                  why
+                    ? h('span', { className: 'jw-reason' }, why)
+                    : h('span', { className: 'jw-muted' }, '—')),
+                h('td', null,
+                  entriesCell(item),
                   extraFields(item).map(([name, value]) => h('div', { key: name, className: 'jw-small' },
                     h('span', { className: 'jw-muted' }, `${name}：`),
                     Array.isArray(value)
                       ? h('ul', { className: 'jw-entries jw-small' },
                         value.map((row, index) => h('li', { key: index }, String(row))))
                       : cellValue(value)))),
-                h('td', { className: 'jw-small' },
-                  [now, item['置信度'],
-                    item['校准概率'] != null ? String(item['校准概率']) : '']
-                    .filter(Boolean).join(' ') || h('span', { className: 'jw-muted' }, '—')),
+                h('td', null, currentCell(item, now)),
                 h('td', null, h('select', {
                   className: 'jw-select',
                   value: selected,
@@ -1409,6 +2511,7 @@ window.__ModuleLoader__.load({
             sheet: view.sheet || '',
             header: view.header || [],
             truncated: !!view.truncated,
+            hits: Number(view.hits) || 0,
           })
           setTotal(Number(view.total) || 0)
           setPages((prev) => ({
@@ -1508,24 +2611,30 @@ window.__ModuleLoader__.load({
               title: item.name,
               onClick: () => setSheet(item.name),
             }, item.name, h('b', null, ` ${fmtNumber(item.rows)}`)))),
-          h('input', {
-            className: 'jw-input',
-            placeholder: t('previewSearch'),
-            value: query,
-            onChange: (event) => setQuery(event.target.value),
-          })),
+          h('div', { className: 'jw-search' },
+            h(Icon, { name: 'search', size: 14 }),
+            h('input', {
+              className: 'jw-input jw-search-input',
+              placeholder: t('previewSearch'),
+              value: query,
+              onChange: (event) => setQuery(event.target.value),
+            }))),
 
         body,
 
         meta && h('div', { className: 'jw-sheet-foot' },
           needle
-            ? h('span', null, fill(t('previewHits'), { n: fmtNumber(total) }))
+            ? h('span', null, fill(t('previewHits'), { n: fmtNumber(meta.hits || total) }))
             : range && h('span', null, fill(t('previewRange'), {
-              a: fmtNumber(range.from), b: fmtNumber(range.to), n: fmtNumber(total),
+              a: fmtNumber(range.from), b: fmtNumber(range.to),
+              // 被截断时「共 N 行」说的是原表，不是预览这 300 行
+              n: fmtNumber(meta.truncated && realRows ? realRows : total),
             })),
-          meta.truncated && h('span', null, fill(t('previewTruncated'), {
-            n: fmtNumber(total), m: fmtNumber(realRows || total),
-          })),
+          meta.truncated && h('span', null, needle
+            ? fill(t('previewHitsCap'), { n: fmtNumber(total) })
+            : fill(t('previewTruncated'), {
+              n: fmtNumber(total), m: fmtNumber(realRows || total),
+            })),
           h('span', { className: 'jw-spacer' }),
           copied
             ? h('span', { className: 'jw-ok' }, fill(t('previewCopied'), {
@@ -1622,7 +2731,7 @@ window.__ModuleLoader__.load({
         const hit = rowAt(index)
         const number = hit ? hit.number : index
         const row = hit ? hit.row : []
-        rows.push(h('tr', { key: index },
+        rows.push(h('tr', { key: index, className: index % 2 ? 'jw-sheet-odd' : undefined },
           h('td', { className: 'jw-rn' }, fmtNumber(number + 1)),
           layout.map((col, colIndex) => h('td', {
             key: colIndex,
@@ -1669,19 +2778,41 @@ window.__ModuleLoader__.load({
      * 功能之间的结果形态也因此统一——不管哪个功能，跑完都是同一件事：
      * 这里有一份产物，看，或者拿走。
      */
+    /** 下载按钮的图标：按后缀认，认不出的给一个下载箭头。 */
+    function fileIcon(name) {
+      const ext = extOf(name)
+      if (ext === 'html' || ext === 'pdf') return 'file'
+      if (['xlsx', 'xls', 'xlsm', 'xlsb', 'csv', 'ods'].includes(ext)) return 'table'
+      return 'download'
+    }
+
     function ResultPanel({ job, t, api }) {
-      const files = job.files || []
+      const all = job.files || []
+      // 功能线 Run 的产物带 `功能:` 前缀（上游功能的结果也在里面）。
+      // 结果页只摆**当前功能**的产物：在「银行流水匹配」里不该冒出上游
+      // 「银行流水合并」的 result，否则一排两个下载按钮也分不清谁是谁。
+      const featureIds = new Set((job.features || []).map((step) => step.id))
+      const prefixed = featureIds.size > 0 && all.some((file) => {
+        const head = String(file.key || '').split(':')[0]
+        return featureIds.has(head)
+      })
+      const scoped = String(job.feature || '')
+      const files = prefixed && scoped
+        ? all.filter((file) => !scoped
+          || String(file.key || '').startsWith(`${scoped}:`))
+        : all
       // 报告优先：这份产物的正文就是它，别让人先点下载
       const report = files.find((file) => extOf(file.filename) === 'html')
-      // 表格产物沿用 result 这个标签；报告的两个文件按后缀写，否则会出现
-      // 「下载 result」和「下载 pdf」并排，让人分不清哪个是可读的报告
-      // 报告类产物按后缀标（"下载 html" / "下载 pdf"）；标记表按用途标——
-      // 否则并排出现「下载 result」「下载 detail」谁也认不出去哪个
+      // 下载按钮直接写**文件名**（带前缀的 key 如 bank_match:result 是给
+      // 下载接口用的，不该出现在界面上）；报告按后缀标（"下载 html" /
+      // "下载 pdf"）；标记表按用途标——否则并排出现「下载 result」「下载
+      // detail」谁也认不出哪个是哪个
       const labelOf = (file) => {
         const ext = extOf(file.filename)
+        const key = String(file.key || '').split(':').pop()
+        if (key === 'detail') return t('detailFile')
         if (ext === 'html' || ext === 'pdf') return ext
-        if (file.key === 'detail') return t('detailFile')
-        return file.label
+        return file.filename || file.label || key
       }
       return h('div', { className: 'jw-card' },
         h('header', null,
@@ -1696,12 +2827,13 @@ window.__ModuleLoader__.load({
             className: 'jw-btn',
             href: api.downloadUrl(job.job_id, file.key),
             download: file.filename,
-          }, `${t('download')} ${labelOf(file)}${file.bytes ? ` · ${fmtBytes(file.bytes)}` : ''}`))),
+          }, h(Icon, { name: fileIcon(file.filename), size: 14 }),
+          `${t('download')} ${labelOf(file)}${file.bytes ? ` · ${fmtBytes(file.bytes)}` : ''}`))),
 
         report
           ? h(ReportFrame, { api, t, job, file: report })
           : files.length
-            ? h(SheetPreview, { job, api, t })
+            ? h(SheetPreview, { job: { ...job, files }, api, t })
             : h('p', { className: 'jw-muted jw-small', style: { margin: 0 } }, t('noFiles')))
     }
 
@@ -1715,6 +2847,10 @@ window.__ModuleLoader__.load({
      */
     function ReportFrame({ api, t, job, file }) {
       return h('div', { className: 'jw-report' },
+        h('div', { className: 'jw-report-head' },
+          h(Icon, { name: 'file', size: 14 }),
+          h('span', { className: 'jw-report-name' }, file.filename),
+          file.bytes ? h('span', { className: 'jw-muted jw-small' }, fmtBytes(file.bytes)) : null),
         h('iframe', {
           className: 'jw-report-frame',
           title: t('reportFrame'),
@@ -1723,9 +2859,6 @@ window.__ModuleLoader__.load({
           loading: 'lazy',
         }),
         h('div', { className: 'jw-report-foot' },
-          h('span', { className: 'jw-muted jw-small' },
-            `${file.filename}${file.bytes ? ` · ${fmtBytes(file.bytes)}` : ''}`),
-          h('span', { className: 'jw-spacer' }),
           h('span', { className: 'jw-muted jw-small' }, t('reportNote'))))
     }
 
@@ -1820,6 +2953,8 @@ window.__ModuleLoader__.load({
       const running = task?.status === 'running'
       const stepOf = (id) => (env.steps || []).find((step) => step.id === id) || { ok: false, detail: '' }
       const nnReady = mode === 'gpu' ? !!env.modes?.gpu?.ready : !!stepOf('nn').ok
+      const allReady = !!env.ready?.model
+      const missing = (env.steps || []).filter((step) => !step.ok).length
 
       const actions = [
         { id: 'python', label: t('envPython'), ok: stepOf('python').ok, hint: '约 28MB' },
@@ -1831,7 +2966,8 @@ window.__ModuleLoader__.load({
       ]
 
       const readyTag = (ok) => h('span', { className: `jw-tag${ok ? ' on' : ''}` },
-        ok ? '✓ ' + t('envReady') : '✗ ' + t('envNotReady'))
+        h(Icon, { name: ok ? 'check' : 'x', size: 12 }),
+        ok ? t('envReady') : t('envNotReady'))
 
       return h('div', { className: 'jw-stack' },
         h('div', { className: 'jw-card' },
@@ -1843,16 +2979,47 @@ window.__ModuleLoader__.load({
           h('p', { className: 'jw-muted jw-small', style: { marginTop: 0 } }, t('envHint')),
 
           (env.blockers || []).length > 0 && h('div', { className: 'jw-banner err' },
-            t('envBlockers') + env.blockers.join('；'))),
+            h(Icon, { name: 'alert', size: 15 }),
+            h('span', null, t('envBlockers') + env.blockers.join('；')))),
 
         h('div', { className: 'jw-card' },
+          h('div', { className: `jw-installbar${allReady ? ' ok' : ''}` },
+            h('span', { className: 'jw-installbar-icon' },
+              h(Icon, { name: allReady ? 'check' : 'download', size: 17 })),
+            h('div', { className: 'jw-installbar-text' },
+              h('strong', null, t('envInstallAll')),
+              h('span', { className: 'jw-muted jw-small' },
+                allReady ? t('envInstallAllDone') : t('envInstallAllHint'))),
+            h('span', { className: 'jw-spacer' }),
+            !allReady && h('span', { className: 'jw-installbar-left' },
+              fill(t('envInstallAllLeft'), { n: missing })),
+            allReady
+              ? h('span', { className: 'jw-tag on' },
+                h(Icon, { name: 'check', size: 12 }), t('envReady'))
+              : h('button', {
+                className: 'jw-btn jw-installbar-btn jw-btn-primary',
+                disabled: busy || running,
+                onClick: () => setConfirm(confirm === 'all' ? '' : 'all'),
+              }, running ? t('envRunning') : t('envInstallCta'))),
+          confirm === 'all' && h('div', { className: 'jw-confirm' },
+            h('span', null, `${t('envConfirmTip')}${t('envDo_all')}`),
+            h('button', { className: 'jw-btn jw-btn-primary', disabled: busy, onClick: () => run('all') },
+              t('envStart')),
+            h('button', { className: 'jw-btn', onClick: () => setConfirm('') }, t('envCancel'))),
           h('div', { className: 'jw-section' }, t('envSteps')),
-          (env.steps || []).map((step, index) => h('div', { className: 'jw-step', key: step.id },
-            h('span', { className: `jw-step-no${step.ok ? ' ok' : ''}` }, step.ok ? '✓' : String(index + 1)),
-            h('div', { className: 'jw-step-body' },
+          h('ol', { className: 'jw-vsteps' },
+            (env.steps || []).map((step, index) => h('li', {
+              key: step.id,
+              className: `jw-vstep${step.ok ? ' ok' : ''}`,
+            },
+            h('span', { className: 'jw-vstep-node', 'aria-hidden': 'true' },
+              step.ok ? h(Icon, { name: 'check', size: 13 }) : String(index + 1)),
+            h('div', { className: 'jw-vstep-body' },
               h('div', { className: 'jw-step-title' }, step.label),
               h('div', { className: 'jw-muted jw-small' }, step.detail),
-              step.hint && h('div', { className: 'jw-step-hint' }, step.hint)))))
+              step.hint && h('div', { className: 'jw-step-hint' }, step.hint)),
+            index < (env.steps || []).length - 1
+              && h('span', { className: 'jw-vstep-conn', 'aria-hidden': 'true' })))))
 
         ,
 
@@ -1865,7 +3032,9 @@ window.__ModuleLoader__.load({
               disabled: running,
               onClick: () => setMode(id),
             },
-            h('strong', null, id === 'cpu' ? 'CPU' : 'GPU'),
+            h('span', { className: 'jw-mode-head' },
+              h(Icon, { name: id === 'cpu' ? 'cpu' : 'zap', size: 15 }),
+              h('strong', null, id === 'cpu' ? 'CPU' : 'GPU')),
             h('span', { className: 'jw-muted jw-small' }, env.modes?.[id]?.detail || ''),
             h('span', { className: `jw-dot${env.modes?.[id]?.ready ? ' on' : ''}` },
               env.modes?.[id]?.ready ? t('envReady') : t('envNotReady'))))),
@@ -1877,6 +3046,7 @@ window.__ModuleLoader__.load({
               onChange: (event) => setMirror(event.target.value),
             }, (env.mirrors || []).map((item) => h('option', { key: item.id, value: item.id }, item.name)))),
 
+          h('div', { className: 'jw-muted jw-small', style: { marginTop: 14 } }, t('envManual')),
           h('div', { className: 'jw-actions' },
             actions.map((action) => h('button', {
               key: action.id,
@@ -1891,7 +3061,7 @@ window.__ModuleLoader__.load({
             h('button', { className: 'jw-btn', disabled: busy || running, onClick: () => onReload() },
               t('envRecheck'))),
 
-          confirm && h('div', { className: 'jw-confirm' },
+          confirm && confirm !== 'all' && h('div', { className: 'jw-confirm' },
             h('span', null, `${t('envConfirmTip')}${t(`envDo_${confirm}`)}`),
             h('button', { className: 'jw-btn jw-btn-primary', disabled: busy, onClick: () => run(confirm) },
               t('envStart')),
@@ -1902,28 +3072,43 @@ window.__ModuleLoader__.load({
             h('button', { className: 'jw-btn jw-btn-danger', onClick: stop }, t('envStop')))),
 
         h('div', { className: 'jw-card' },
-          h('div', { className: 'jw-row', style: { marginBottom: 8 } },
-            h('div', { className: 'jw-section' }, t('envLog')),
-            task && h('span', { className: `jw-tag${task.status === 'done' ? ' on' : ''}` },
-              task.status === 'running' ? t('envRunning')
-                : task.status === 'done' ? '✓' : task.status === 'cancelled' ? t('envCancelled')
-                  : `✗ ${task.error || ''}`)),
-          task?.log?.length
-            ? h('pre', { className: 'jw-log' }, task.log.join('\n'))
-            : h('span', { className: 'jw-muted jw-small' }, t('envNone')),
+          // 日志做成终端面板：标题栏带状态，正文等宽、限高、跟着滚到底
+          h('div', { className: 'jw-terminal' },
+            h('div', { className: 'jw-terminal-head' },
+              h(Icon, { name: 'terminal', size: 13 }),
+              h('span', null, t('envLog')),
+              h('span', { className: 'jw-spacer' }),
+              task && h('span', { className: `jw-tag${task.status === 'done' ? ' on' : ''}` },
+                task.status === 'running' ? h(Icon, { name: 'loader', size: 12, className: 'spin' })
+                  : task.status === 'done' ? h(Icon, { name: 'check', size: 12 })
+                    : task.status === 'cancelled' ? h(Icon, { name: 'minus', size: 12 })
+                      : h(Icon, { name: 'x', size: 12 }),
+                task.status === 'running' ? t('envRunning')
+                  : task.status === 'done' ? t('envReady')
+                    : task.status === 'cancelled' ? t('envCancelled')
+                      : (task.error || ''))),
+            task?.log?.length
+              ? h('pre', { className: 'jw-log' }, task.log.join('\n'))
+              : h('div', { className: 'jw-sheet-msg' }, t('envNone'))),
 
           h('div', { className: 'jw-muted jw-small', style: { marginTop: 10 } },
             h('div', null, t('envLeave')),
             h('div', null, `${t('envModelNote')}`),
-            h('div', null, `Python ${env.pythonVersion || '—'} · venv ${env.venv?.ok ? '✓' : '✗'}`
-              + ` · torch ${env.packages?.torch?.version || '—'}${env.torchCuda ? `（CUDA ${env.torchCuda}）` : ''}`))))
+            h('div', { className: 'jw-row' },
+              h('span', null, `Python ${env.pythonVersion || '—'}`),
+              h('span', { className: 'jw-row' }, 'venv',
+                h(Icon, { name: env.venv?.ok ? 'check' : 'x', size: 12,
+                  className: env.venv?.ok ? 'jw-ok' : 'jw-bad' })),
+              h('span', null, `torch ${env.packages?.torch?.version || '—'}`
+                + `${env.torchCuda ? `（CUDA ${env.torchCuda}）` : ''}`)))))
     }
 
     // ── 详情页的通用外壳：标题 + 返回 ───────────────────────────────────
     function Detail({ title, hint, t, onBack, children }) {
       return h('div', { className: 'jw-stack' },
         h('div', { className: 'jw-row' },
-          h('button', { className: 'jw-btn jw-btn-ghost', onClick: onBack }, '← ' + t('back')),
+          h('button', { className: 'jw-btn jw-btn-ghost', onClick: onBack },
+            h(Icon, { name: 'arrow-left', size: 15 }), t('back')),
           h('strong', null, title),
           hint && h('span', { className: 'jw-muted jw-small' }, hint)),
         children)
@@ -1937,6 +3122,16 @@ window.__ModuleLoader__.load({
      * 四个框挤成一堵墙。不能跑的时候也照样能点——那一页会把原因写清楚，
      * 把按钮做成死的，人只会觉得"点了没反应"。
      */
+    /** 功能图标按 id 认；认不出的（以后新加的功能）给一张表，别让方块里空着。 */
+    const FEATURE_ICON = {
+      cleaning: 'sparkle',
+      cashflow: 'layers',
+      contra: 'link',
+      entry_test: 'shield-check',
+      bank_match: 'bank',
+      cost: 'calculator',
+    }
+
     function FeatureTile({ feature, state, active, onOpen }) {
       return h('button', {
         className: `jw-tile${state.disabled ? ' off' : ''}${active ? ' on' : ''}`
@@ -1944,7 +3139,8 @@ window.__ModuleLoader__.load({
         title: [feature.description, state.note].filter(Boolean).join(' · '),
         onClick: onOpen,
       },
-      h('span', { className: 'jw-tile-icon', 'aria-hidden': 'true' }, feature.name.slice(0, 1)),
+      h('span', { className: 'jw-tile-icon', 'aria-hidden': 'true' },
+        h(Icon, { name: FEATURE_ICON[feature.id] || 'table', size: 16 })),
       h('span', { className: 'jw-tile-body' },
         h('span', { className: 'jw-tile-title' }, feature.name),
         h('span', { className: chipClass(state) }, state.chip)))
@@ -1957,6 +3153,25 @@ window.__ModuleLoader__.load({
     function EnvCard({ t, env, onOpen }) {
       const ok = !!env?.ready?.model
       const torch = env?.packages?.torch?.version
+      const venvOk = !!env?.venv?.ok
+      // 三格规格：标签在上、等宽值在下。值里带上「Python 3.13.5」这种整串，
+      // 眼睛一眼能对上，也不用再把两行文本在脑子里拼起来。
+      const spec = (label, value) => h('div', { className: 'jw-env-spec' },
+        h('span', { className: 'jw-env-spec-label' }, label),
+        h('span', { className: 'jw-env-spec-value' }, value))
+      // 配好之后它就是一条状态：首页首屏要让给「资料」。没配好才把三格规格摆出来，
+      // 因为那时候眼睛要看的是「还缺什么」。
+      if (ok) {
+        return h('section', { className: 'jw-card jw-env jw-env-compact' },
+          h('header', null,
+            h('h3', null, t('envTab')),
+            h('span', { className: 'jw-chip on' }, t('envReady')),
+            h('span', { className: 'jw-env-sum' },
+              `Python ${env?.pythonVersion || '—'} · venv · torch ${torch || '—'}`
+              + `${env?.torchCuda ? `（CUDA ${env.torchCuda}）` : ''}`),
+            h('span', { className: 'jw-spacer' }),
+            h('button', { className: 'jw-btn jw-btn-ghost', onClick: onOpen }, t('open'))))
+      }
       return h('section', { className: 'jw-card jw-env' },
         h('header', null,
           h('h3', null, t('envTab')),
@@ -1966,86 +3181,1042 @@ window.__ModuleLoader__.load({
           // 没配好时「去配置」是这一页唯一该点的东西：给它主按钮的分量
           h('button', { className: `jw-btn${ok ? ' jw-btn-ghost' : ' jw-btn-primary'}`,
             onClick: onOpen }, ok ? t('open') : t('fix'))),
-        h('div', { className: 'jw-env-line' },
-          `Python ${env?.pythonVersion || '—'} · ${env?.venv?.ok ? 'venv ✓' : 'venv ✗'}`),
-        h('div', { className: 'jw-env-line' },
+        spec(t('envSpecPython'), `Python ${env?.pythonVersion || '—'}`),
+        spec(t('envSpecVenv'), ['venv',
+          h(Icon, { key: 'venv', name: venvOk ? 'check' : 'x', size: 13,
+            className: venvOk ? 'jw-ok' : 'jw-bad' })]),
+        spec(t('envSpecTorch'),
           `torch ${torch || '—'}${env?.torchCuda ? `（CUDA ${env.torchCuda}）` : ''}`))
     }
 
-    // ── 任务：一份账 + 它名下的运行记录 ────────────────────────────────
+    // ── 工作区：资料 + 它名下的运行记录 ──────────────────────────────
     /**
-     * 一个任务 = 一份被确认过的序时账（原件副本 + 字段映射）+ 在这份账上跑过的功能。
+     * 新建工作区 / 给已有工作区加一份资料。
      *
-     * 几个功能都对同一份账干活，而且互相有依赖，所以账在任务里只配一次；
-     * 要换账就再建一个任务（新的 id、新的账），不在同一个任务里来回换。
-     * 建任务和配账是同一步：没有账的任务没意义，半截的任务不落地。
+     * 顺序：选「这批是什么」（资料类型）→ 拖入文件 → 按这类资料的门槛配字段
+     * → 资料卡进工作区。**字段门槛不在这写**：`kinds[].required` 是所有功能声明
+     * 的并集（`features/declarations.py` 的 `gate_of`），页面只是照着问。
+     *
+     * 同类型只能有一份（用户拍板）：已经有这类资料，卡片上直接写「已添加」；
+     * 要换数据就新建工作区，不做替换 / 追加两套分支。
      */
+    function DatasetAdd({ api, t, kinds, features, task,
+                          onCreated, onCancel, onError, setBusy, busy, preset, ai }) {
+      // 加资料：**先上传，再扫全部 Sheet**，按完整列名分组；每组单独选类型、配映射。
+      // 类型贴在组上，不贴文件：一份文件里可以同时有序时账、流水、说明页。
+      // 建工作区和加资料是两件事：这里只往已有工作区里加，空工作区由 WorkspaceCreate 建。
+      const [staged, setStaged] = useState(preset?.staged || null)
+      const [scan, setScan] = useState(preset?.scan || null)
+      const [groups, setGroups] = useState(preset?.groups || [])
+      const [working, setWorking] = useState(preset?.working || "")
+      const [drag, setDrag] = useState(false)
+      const [align, setAlign] = useState(preset?.align || null)
+      const isAi = !!ai
+      const taskIdValue = task?.id || ""
+      const [aiBatch, setAiBatch] = useState(preset?.aiBatch || "")
+      const [aiDir, setAiDir] = useState(preset?.aiDir || "")
+      const [aiStatus, setAiStatus] = useState(preset?.aiStatus || (isAi ? "idle" : ""))
+      const [aiPrompt, setAiPrompt] = useState(preset?.aiPrompt || "")
+      const [aiState, setAiState] = useState(preset?.aiState || null)
+      const [aiCopied, setAiCopied] = useState(false)
+      const [aiResuming, setAiResuming] = useState(false)
+      const boot = useRef(false)
+      const resumeBoot = useRef(false)
+      // 两个动作各有一个 input：文件 / 整个文件夹。按钮点它们，卡片点文件那个。
+      const fileInput = useRef(null)
+      const folderInput = useRef(null)
 
-    /** 新建任务：起名字 → 传账 → 认字段 → 创建。 */
-    function TaskCreate({ api, t, domains, features, initialDomain, onCreated, onError, setBusy, busy }) {
-      // 层先定，文件后传：层决定"上传的是什么"（序时账 / 采购明细），
-      // 也决定读表时看哪几个字段（域契约，5–8 个，不是所有功能的并集）。
-      const [domainId, setDomainId] = useState(String(initialDomain || ""))
-      const [uploaded, setUploaded] = useState(null)
-      const [inspect, setInspect] = useState(null)
-      const [mapping, setMapping] = useState({})
-      const [name, setName] = useState("")
-      const [working, setWorking] = useState("")
-      // 默认折叠：正常情况下一行"必需 4/4 已识别"就够了，不该让人先看一屏下拉
-      const [adjust, setAdjust] = useState(false)
-      // 配账时归一化之后仍不是标准一级科目的写法：先让人对一遍，再往下跑
-      const [align, setAlign] = useState(null)
-      const inputRef = useRef(null)
+      const kindOf = useCallback(
+        (id) => (kinds || []).find((item) => item.id === id) || null, [kinds])
+      const taken = new Set((task && task.kinds) || [])
+      const keyOf = (sheet) => `${sheet.file}\u0000${sheet.name || ""}`
+      const baseName = (path) => String(path || "").split(/[\\/]/).pop()
+      const fieldsOf = (keys, labels) => (keys || []).map((key, index) => ({
+        key, label: (labels || [])[index] || key,
+      }))
 
-      const domain = (domains || []).find((item) => item.id === domainId) || null
-      const input = domain?.inputs?.[0] || null
-      // 这一层有没有能跑的功能：没有就不让建，免得建出一份没人能跑的数据
-      const ready = (features || []).some(
-        (item) => item.domain === domainId && item.available !== false)
+      /** Python scan 的 sheets + groups → 页面可编辑的组；重扫时按组 / 表延续已配的东西。 */
+      const groupsFromScan = useCallback((value, previous = []) => {
+        const oldById = new Map(previous.map((group) => [group.id, group]))
+        const oldBySheet = new Map()
+        for (const group of previous) {
+          for (const sheet of group.sheets || []) oldBySheet.set(keyOf(sheet), group)
+        }
+        return (value?.groups || []).map((group) => {
+          const sheets = (value.sheets || [])
+            .filter((item) => item.group === group.group)
+            .map((item) => ({
+              file: item.file,
+              path: item.path,
+              name: item.sheet || "",
+              header_row: item.header_row === undefined ? 0 : item.header_row,
+              header_rows: item.header_rows || 1,
+              include: (item.columns || []).length > 0,
+              hidden: !!item.hidden,
+              columns: item.columns || [],
+              samples: item.samples || [],
+              // 表头区找到的本方账号（列里没有账号时后端会给）
+              account: item.account || null,
+              // 按值认出的收支方向列 / 按方向取交易方（值级识别，另有映射）
+              direction: item.direction || null,
+              party: item.party || null,
+              confident: item.confident !== false,
+              reason: item.reason || "",
+              read_row: item.header_row === undefined ? 0 : item.header_row,
+            }))
+          const carry = oldById.get(group.id)
+            || (sheets.length ? oldBySheet.get(keyOf(sheets[0])) : null)
+          const columns = new Set(group.columns || [])
+          const mapping = {}
+          const dropped = []
+          // 保留列名（账号(标题区) / 对方名称(按方向)）不是真列，重扫时不能被过滤掉
+          const reserved = new Set(Object.values(carry?.sources || {})
+            .map((item) => item && item.column).filter(Boolean))
+          for (const column of carry?.synthetic || []) reserved.add(String(column))
+          for (const [key, column] of Object.entries(carry?.mapping || {})) {
+            if (columns.has(column) || reserved.has(column)) {
+              mapping[key] = column
+            } else {
+              dropped.push(key)
+            }
+          }
+          return {
+            id: group.id,
+            group: group.group,
+            signature: group.signature || "",
+            columns: group.columns || [],
+            sheets,
+            accounts: group.accounts || [],
+            account_conflict: !!group.account_conflict,
+            direction: group.direction || null,
+            direction_conflict: !!group.direction_conflict,
+            party: group.party || null,
+            party_conflict: !!group.party_conflict,
+            kind: carry?.kind || "",
+            mapping,
+            sources: carry?.sources || {},
+            required: carry?.required || [],
+            required_labels: carry?.required_labels || [],
+            optional: carry?.optional || [],
+            optional_labels: carry?.optional_labels || [],
+            expanded: carry?.expanded !== false,
+            sheetsOpen: carry?.sheetsOpen === true,
+            optionalOpen: carry?.optionalOpen === true,
+            synthetic: carry?.synthetic || [],
+            history: carry?.history || [],
+            autoMapping: carry?.autoMapping || {},
+            aiBase: carry?.aiBase || null,
+            aiNote: carry?.aiNote || "",
+            aiIgnored: carry?.aiIgnored === true,
+            error: dropped.length && carry?.kind
+              ? `重扫后这些字段的原映射列已不存在，请重新选择：${dropped.join("、")}`
+              : "",
+          }
+        })
+      }, [])
 
-      const reset = () => {
-        setUploaded(null)
-        setInspect(null)
-        setMapping({})
-        setAdjust(false)
-        if (inputRef.current) inputRef.current.value = ""
-      }
+      useEffect(() => {
+        if (boot.current) return
+        boot.current = true
+        if (!groups.length && scan) setGroups(groupsFromScan(scan, []))
+      }, [groups.length, scan, groupsFromScan])
 
-      const pick = useCallback(async (file) => {
-        if (!file || !domain) return
-        setWorking(t("inspecting"))
+      const patchGroup = (id, patch) => setGroups((current) => current.map((group) => (
+        group.id === id ? { ...group, ...patch } : group)))
+
+      const patchSheet = (id, key, patch) => setGroups((current) => current.map((group) => {
+        if (group.id !== id) return group
+        return {
+          ...group,
+          sheets: group.sheets.map((sheet) => (
+            keyOf(sheet) === key ? { ...sheet, ...patch } : sheet)),
+        }
+      }))
+
+      const scanFiles = useCallback(async (uploaded, previous = null, overrides = {}) => {
+        setWorking("scan")
         onError("")
         try {
-          const up = await api.upload(file)
-          setUploaded(up)
-          // 名字默认取文件名（去掉扩展名）：多数人就叫"序时账1"
-          setName((current) => current || String(up.name || "").replace(/\.(xlsx|xls|xlsm|csv)$/i, ""))
-          const data = await api.post("/inspect", { file: up.path, domain: domain.id })
-          setInspect(data.inspect)
-          setMapping(data.inspect.suggested_mapping || {})
-          // 缺字段就直接展开：还要再点一次才看见缺什么，等于没提示
-          setAdjust((data.inspect.missing || []).length > 0)
+          const data = await api.post("/scan", {
+            files: uploaded.map((file) => ({ path: file.path, name: file.name })),
+            overrides,
+          })
+          const value = data.scan
+          if (!value) throw new Error("后端没有返回扫描结果")
+          setScan(value)
+          setGroups((current) => groupsFromScan(value, previous || current))
+          return value
         } catch (error) {
-          setInspect(null)
+          onError(`${t("loadFailed")}: ${error.message}`)
+          return null
+        } finally {
+          setWorking("")
+        }
+      }, [api, groupsFromScan, onError, t])
+
+      /** 调 `/map` 拿这个组的字段元数据（必须/可选、合成列、自动建议、历史命中）。 */
+      const fetchMapMeta = useCallback(async (group, kind) => {
+        const account = (group.accounts || []).length === 1 ? group.accounts[0] : ""
+        const direction = group.direction && !group.direction_conflict
+          ? group.direction : null
+        const party = group.party && !group.party_conflict ? group.party : null
+        const data = await api.post("/map", {
+          kind, columns: group.columns, account, direction, party,
+        })
+        const value = data.map || {}
+        if (value.ok === false) throw new Error(value.error || "映射失败")
+        return value
+      }, [api])
+
+      const metaFieldsOf = (value) => ({
+        mapping: { ...(value?.mapping || {}) },
+        sources: value?.sources || {},
+        required: value?.required || [],
+        required_labels: value?.required_labels || [],
+        optional: value?.optional || [],
+        optional_labels: value?.optional_labels || [],
+        synthetic: value?.synthetic || [],
+        history: value?.history || [],
+        autoMapping: value?.mapping || {},
+        expanded: true,
+        error: "",
+      })
+
+      const stageFiles = useCallback(async (fileList) => {
+        const all = Array.from(fileList || [])
+        if (!all.length) return
+        const list = all.filter((file) => ACCEPT_FILE.test(String(file?.name || "")))
+        if (!list.length) {
+          onError(t("noUsableFiles"))
+          return
+        }
+        if (list.length > MAX_FILES) {
+          onError(fill(t("tooManyFiles"), { n: MAX_FILES }))
+          return
+        }
+        setWorking("upload")
+        onError("")
+        if (isAi) {
+          let batchId = aiBatch
+          let openedBatch = false
+          try {
+            if (!batchId) {
+              const opened = await api.post("/intake/open", { task: task.id })
+              batchId = opened.batch
+              openedBatch = true
+              setAiBatch(batchId)
+              setAiDir(opened.dir || "")
+            }
+            setAiStatus("uploading")
+            const uploaded = [...(staged?.files || [])]
+            for (const file of list) {
+              const result = await api.upload(file, task.id, batchId)
+              if (result.ignored) continue
+              uploaded.push({ name: result.name, path: result.path, bytes: result.bytes })
+            }
+            if (!uploaded.length) {
+              await api.post("/intake/cancel", { task: task.id, batch: batchId }).catch(() => {})
+              setAiBatch(""); setAiDir(""); setAiStatus("idle"); setStaged(null)
+              onError(t("noUsableFiles"))
+              return
+            }
+            setStaged({ files: uploaded })
+            setWorking("scan")
+            setAiStatus("scanning")
+            const data = await api.post("/intake/scan", { task: task.id, batch: batchId })
+            const stateDoc = data.state || {}
+            setAiState(stateDoc)
+            setScan(stateDoc.scan || null)
+            setGroups(groupsFromScan(stateDoc.scan || { groups: [], sheets: [] }, []))
+            setAiPrompt("")
+            setAiStatus("scanned")
+          } catch (error) {
+            if (openedBatch && batchId) {
+              await api.post("/intake/cancel", { task: task.id, batch: batchId }).catch(() => {})
+              setAiBatch("")
+            }
+            setAiStatus("idle")
+            onError(`${t("loadFailed")}: ${error.message}`)
+          } finally {
+            setWorking("")
+          }
+          return
+        }
+        try {
+          const uploaded = []
+          for (const file of list) uploaded.push(await api.upload(file, task.id))
+          setStaged({ files: uploaded })
+          await scanFiles(uploaded, groups)
+        } catch (error) {
           onError(`${t("loadFailed")}: ${error.message}`)
         } finally {
           setWorking("")
         }
-      }, [api, domain, onError, t])
+      }, [aiBatch, api, groups, isAi, onError, scanFiles, staged, t, task])
 
-      const create = useCallback(async () => {
-        if (!uploaded || !domain) return
+      /**
+       * 放弃这次加资料：把已经传到服务端的临时批次一起删掉。
+       * 不删的话 `_storage_jobs/.tasks/<ws>/uploads/` 会一直留着原件副本，
+       * 反复试几轮就攒成几十份（保存成功 / 删工作区本来就会清，只有"放弃"这条路漏）。
+       */
+      const dropUploads = useCallback(() => {
+        if (!task?.id) return
+        api.post("/uploads/clear", { id: task.id }).catch(() => {})
+      }, [api, task])
+
+      const cancelAi = useCallback(async () => {
+        if (aiBatch && task?.id) {
+          try {
+            await api.post("/intake/cancel", { task: task.id, batch: aiBatch })
+          } catch { /* 批次可能已被清理 */ }
+        }
+        setAiBatch("")
+        setAiDir("")
+        setAiStatus("idle")
+        setAiPrompt("")
+        setAiState(null)
+        setAiResuming(false)
+        setStaged(null)
+        setScan(null)
+        setGroups([])
+      }, [aiBatch, api, task])
+
+      const closeDialog = useCallback(() => {
+        if (isAi) {
+          // 返回工作区只离开页面，不删草稿：AI 可能还在配置，或方案已就绪等确认。
+          // 首页会列出未完成批次，点「查看方案 / 继续」能原样接上；明确丢弃走「取消」。
+          onCancel?.()
+        } else {
+          dropUploads()
+          onCancel?.()
+        }
+      }, [dropUploads, isAi, onCancel])
+
+      const promptTextOf = () => aiPrompt || [
+        `工作区「${task?.name || task?.id}」（${task?.id}）新上传了一批资料（批次 ${aiBatch}，目录 ${aiDir}）。`,
+        '若工具列表里还没有 journal_intake_brief / journal_intake_submit，先调用 '
+          + 'journal_load(group="intake") 加载 AI 上传所需工具（只影响当前会话）。',
+        "请用 journal_intake_brief 拿字段组、字段契约和建议映射；需要时可自己读目录里的原始文件"
+          + "（任何工具都行）。判断每组的 kind（ledger/bank/purchase/ignore）并配好 mapping，"
+          + "再用 journal_intake_submit 提交。",
+        "只提交草稿，不要改工作区/不要调用保存；用户在页面上点「加入工作区」。",
+        "契约表达不了、缺必须字段或表头不自洽的，说明原因并保留问题，不要硬配。",
+      ].join("\n")
+
+      const askAi = useCallback(async () => {
+        if (!isAi || !aiBatch || !task?.id || working) return
+        setWorking("ask")
+        onError("")
+        setAiStatus("asking")
+        try {
+          const data = await api.post("/intake/ask", { task: task.id, batch: aiBatch })
+          setAiPrompt(data.woke ? "" : (data.prompt || ""))
+          setAiStatus("analyzing")
+        } catch (error) {
+          setAiStatus("scanned")
+          onError(`${t("aiConfigFailed")}: ${error.message}`)
+        } finally {
+          setWorking("")
+        }
+      }, [aiBatch, api, isAi, onError, t, task, working])
+
+      const applyProposal = useCallback(async (stateDoc) => {
+        if (!stateDoc?.scan) return
+        const base = groupsFromScan(stateDoc.scan, [])
+        const proposed = new Map((stateDoc.proposal?.groups || [])
+          .map((item) => [String(item.group_id || ""), item]))
+        const next = await Promise.all(base.map(async (group) => {
+          const prop = proposed.get(String(group.id || ""))
+          if (!prop) return group
+          const kind = String(prop.kind || "").trim() || "ignore"
+          const info = {
+            aiBase: { kind, mapping: { ...(prop.mapping || {}) } },
+            aiNote: prop.note || "",
+            aiIgnored: kind === "ignore",
+          }
+          if (kind === "ignore") {
+            return { ...group, ...info, kind: "", mapping: {} }
+          }
+          try {
+            const value = await fetchMapMeta(group, kind)
+            const meta = metaFieldsOf(value)
+            return {
+              ...group, ...info,
+              kind,
+              mapping: { ...(prop.mapping || {}) },
+              sources: meta.sources || {},
+              required: meta.required || [],
+              required_labels: meta.required_labels || [],
+              optional: meta.optional || [],
+              optional_labels: meta.optional_labels || [],
+              synthetic: meta.synthetic || [],
+              history: meta.history || [],
+              autoMapping: meta.autoMapping || {},
+              expanded: true,
+              error: "",
+            }
+          } catch (error) {
+            return {
+              ...group, ...info, kind, mapping: { ...(prop.mapping || {}) },
+              error: error.message,
+            }
+          }
+        }))
+        setGroups(next)
+      }, [fetchMapMeta, groupsFromScan])
+
+      /** 从服务端草稿恢复一批 AI 上传：扫描结果、文件、状态与已就绪方案一起接上。 */
+      const loadBatchState = useCallback(async (batchId) => {
+        if (!isAi || !task?.id || !batchId) return
+        setAiResuming(true)
+        onError("")
+        try {
+          const data = await api.get("/intake/state", { task: task.id, batch: batchId })
+          let doc = data.state || {}
+          if (!doc.batch) throw new Error(t("loadFailed"))
+          setAiBatch(batchId)
+          setAiDir(doc.dir || "")
+          setStaged({ files: Array.isArray(doc.files) ? doc.files : [] })
+          setAiState(doc)
+          setAiPrompt("")
+          let scanValue = doc.scan || null
+          if (!scanValue && (doc.files || []).length) {
+            setAiStatus("scanning")
+            const scanned = await api.post("/intake/scan", { task: task.id, batch: batchId })
+            const nextDoc = scanned.state || doc
+            doc = { ...nextDoc, dir: nextDoc.dir || doc.dir || "" }
+            setAiState(doc)
+            scanValue = doc.scan || null
+          }
+          setScan(scanValue)
+          setGroups(scanValue ? groupsFromScan(scanValue, []) : [])
+          if (doc.status === "proposed" && doc.proposal) {
+            await applyProposal(doc)
+            setAiStatus("proposed")
+          } else if (doc.status === "analyzing") {
+            setAiStatus("analyzing")
+          } else if (doc.status === "error") {
+            setAiStatus("error")
+            onError(doc.error || t("aiConfigFailed"))
+          } else {
+            setAiStatus("scanned")
+          }
+        } catch (error) {
+          setAiStatus("error")
+          setAiState((current) => ({ ...(current || {}), error: error.message }))
+          onError(error.message)
+        } finally {
+          setAiResuming(false)
+        }
+      }, [api, applyProposal, groupsFromScan, isAi, onError, t, task?.id])
+
+      // 页面重开 / 切去 AI 会话再回来：草稿还在就自动接上（优先已就绪方案），
+      // 不再让「AI 已经配置完、工作区却还是空的」无处可找。
+      useEffect(() => {
+        if (!isAi || !task?.id || resumeBoot.current) return
+        if (preset?.staged || preset?.scan || preset?.aiStatus) return
+        resumeBoot.current = true
+        ;(async () => {
+          try {
+            let batchId = String(preset?.aiBatch || aiBatch || "").trim()
+            if (!batchId) {
+              const data = await api.get("/intake/pending", { task: task.id })
+              const list = Array.isArray(data.pending) ? data.pending : []
+              let hit = null
+              for (const status of ["proposed", "analyzing", "scanned", "uploaded"]) {
+                hit = list.find((item) => item.status === status) || null
+                if (hit) break
+              }
+              hit = hit || list[0] || null
+              batchId = hit ? String(hit.batch || "") : ""
+            }
+            if (batchId) await loadBatchState(batchId)
+          } catch (error) {
+            onError(error.message)
+          }
+        })()
+      }, [aiBatch, api, isAi, loadBatchState, onError, preset, task?.id])
+
+      // 轮询 analyze 状态：每 2 秒问一次草稿；proposed 后停并预填，10 分钟无结果给出口。
+      useEffect(() => {
+        if (!isAi || !aiBatch || aiStatus !== "analyzing" || !taskIdValue) return undefined
+        let stopped = false
+        let timer = null
+        const started = Date.now()
+        const tick = async () => {
+          if (stopped) return
+          try {
+            const data = await api.get("/intake/state", { task: taskIdValue, batch: aiBatch })
+            if (stopped) return
+            const stateDoc = data.state || {}
+            setAiState(stateDoc)
+            if (stateDoc.status === "proposed" && stateDoc.proposal) {
+              setAiStatus("proposed")
+              await applyProposal(stateDoc)
+              return
+            }
+            if (stateDoc.status === "error") {
+              setAiStatus("error")
+              onError(stateDoc.error || t("aiConfigFailed"))
+              return
+            }
+            if (Date.now() - started >= AI_TIMEOUT_MS) {
+              setAiStatus("timeout")
+              return
+            }
+            timer = window.setTimeout(tick, 2000)
+          } catch {
+            if (stopped) return
+            if (Date.now() - started >= AI_TIMEOUT_MS) {
+              setAiStatus("timeout")
+              return
+            }
+            timer = window.setTimeout(tick, 2000)
+          }
+        }
+        tick()
+        return () => {
+          stopped = true
+          if (timer) window.clearTimeout(timer)
+        }
+      }, [aiBatch, aiStatus, applyProposal, api, isAi, onError, t, taskIdValue])
+
+      /** 一组选类型：类型定了才出映射；纯函数，不再读文件。 */
+      const chooseKind = useCallback(async (id, kind) => {
+        if (!kind) {
+          patchGroup(id, {
+            kind: "", mapping: {}, required: [], required_labels: [],
+            optional: [], optional_labels: [], sources: {}, error: "",
+          })
+          return
+        }
+        if (kind === "ledger"
+            && groups.some((group) => group.id !== id && group.kind === "ledger")) {
+          onError(t("oneLedgerGroup"))
+          return
+        }
+        const group = groups.find((item) => item.id === id)
+        if (!group) return
+        setWorking(id)
+        onError("")
+        try {
+          const value = await fetchMapMeta(group, kind)
+          patchGroup(id, {
+            kind,
+            mapping: { ...(value.mapping || {}) },
+            sources: value.sources || {},
+            required: value.required || [],
+            required_labels: value.required_labels || [],
+            optional: value.optional || [],
+            optional_labels: value.optional_labels || [],
+            synthetic: value.synthetic || [],
+            history: value.history || [],
+            autoMapping: value.mapping || {},
+            expanded: true,
+            error: "",
+          })
+        } catch (error) {
+          patchGroup(id, {
+            kind, mapping: {}, required: [], required_labels: [],
+            optional: [], optional_labels: [], error: error.message,
+          })
+          onError(`${t("loadFailed")}: ${error.message}`)
+        } finally {
+          setWorking("")
+        }
+      }, [fetchMapMeta, groups, onError, t])
+
+      const setGroupField = (id, key, column) => setGroups((current) => current.map((group) => {
+        if (group.id !== id) return group
+        const mapping = { ...group.mapping }
+        if (column) mapping[key] = column
+        else delete mapping[key]
+        return { ...group, mapping }
+      }))
+
+      /** 改表头行 → 带覆盖重扫（只读表头区）；分组变了就按同组 / 同表延续已配的类型。 */
+      const rescanSheet = useCallback(async (id, sheet) => {
+        if (!staged?.files?.length) return
+        const overrides = {}
+        overrides[`${baseName(sheet.path || sheet.file)}!${sheet.name || ""}`] = {
+          header_row: Number(sheet.header_row),
+          ...(Number(sheet.header_rows) > 1
+            ? { header_rows: Number(sheet.header_rows) } : {}),
+        }
+        const value = await scanFiles(staged.files, groups, overrides)
+        if (!value) {
+          // 重读失败：表头行退回"上一次真读出来的行"，别拿着没读成功的行号去提交
+          patchSheet(id, keyOf(sheet), { header_row: sheet.read_row })
+        }
+      }, [groups, scanFiles, staged])
+
+      const dropZone = () => h("div", { className: "jw-dropzone" },
+        // 两个隐藏 input 是卡片的**兄弟**，不是子元素——别挪进去。
+        // `input.click()` 派发的 click 会冒泡：input 挂在卡片里时，点「选择文件夹」
+        // → 程序化 click 冒回卡片 → 卡片 onClick 又点了「选文件」，最后弹出来的是
+        // 文件框，看着就像"文件夹按钮只能选文件"。
+        h("input", {
+          ref: fileInput,
+          type: "file", accept: ".xlsx,.xls,.xlsm,.csv", multiple: true,
+          disabled: !!working, style: { display: "none" },
+          onChange: (event) => {
+            stageFiles(event.target.files)
+            event.target.value = ""
+          },
+        }),
+        // 整张卡片点一下就选文件。两个动作（文件 / 文件夹）各有一个显式按钮：
+        // 按钮自己 stopPropagation，点按钮不会再连带卡片的点击。
+        h("div", {
+          className: `jw-drop${drag ? " drag" : ""}${working ? " busy" : ""}`,
+          onClick: () => { if (!working) fileInput.current?.click() },
+          onDragOver: (event) => { event.preventDefault(); setDrag(true) },
+          onDragLeave: () => setDrag(false),
+          onDrop: async (event) => {
+            event.preventDefault()
+            setDrag(false)
+            const files = await filesFromDrop(event.dataTransfer)
+            stageFiles(files)
+          },
+        },
+        h("span", { className: "jw-drop-mark" },
+          h(Icon, { name: working ? "loader" : "upload", size: 18,
+            className: working ? "spin" : "" })),
+        h("span", { className: "jw-drop-text" },
+          h("span", { className: "jw-drop-title" }, working === "upload"
+            ? (isAi ? t("aiUploading") : t("uploading"))
+            : working ? (isAi ? t("aiScanning") : t("scanning")) : t("dropTitle")),
+          h("span", { className: "jw-muted jw-small" },
+            isAi ? t("aiSelectHint") : t("uploadHintAny")),
+          // 两个动作摆在同一行、分量一样：文件夹以前掉到卡片外面那一行「也可以：…」，
+          // 读起来像 afterthought，而它其实是多份流水最常用的入口
+          h("span", { className: "jw-drop-actions" },
+            h("button", {
+              type: "button", className: "jw-btn jw-btn-tiny",
+              disabled: !!working,
+              onClick: (event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                fileInput.current?.click()
+              },
+            }, h(Icon, { name: "upload", size: 13 }), t("chooseFiles")),
+            h("button", {
+              type: "button", className: "jw-btn jw-btn-tiny",
+              disabled: !!working, title: t("folderHint"),
+              onClick: (event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                folderInput.current?.click()
+              },
+            }, h(Icon, { name: "folder", size: 13 }), t("chooseFolder"))))),
+        h("input", {
+          ref: folderInput,
+          type: "file", accept: ".xlsx,.xls,.xlsm,.csv", multiple: true,
+          disabled: !!working,
+          webkitdirectory: "", directory: "", style: { display: "none" },
+          onChange: (event) => {
+            stageFiles(event.target.files)
+            event.target.value = ""
+          },
+        }))
+
+      /** 组里的字段映射：一个组一套，改一次全组生效。 */
+      /** 保留列名的人话：账号来自标题区 / 收支按方向折算 / 交易方按方向取。 */
+      const sourceText = (key, src) => {
+        if (!src || !src.column) return ""
+        if (key === "account") {
+          return fill(t("preambleSource"),
+            { label: src.label || "", value: src.value || "" })
+        }
+        if (key === "income" || key === "expense") {
+          if (src.basis === "sign") {
+            const base = fill(t("derivedBySign"), { col: src.by || "" })
+            return src.assumed ? `${base}（全正数按收入）` : base
+          }
+          const values = (src.values || []).join(" / ")
+          const base = fill(t("derivedBy"), { col: src.by || "" })
+          return values ? `${base}：${values}` : base
+        }
+        if (key === "counterparty") {
+          if (src.basis === "sign") {
+            return fill(t("partyBySign"), {
+              col: src.by || "", payer: src.income || "", payee: src.expense || "",
+            })
+          }
+          return fill(t("partyByDirection"), {
+            col: src.by || "", payer: src.income || "", payee: src.expense || "",
+          })
+        }
+        return ""
+      }
+
+      /**
+       * 这一列在前两行数据里长什么样：确认「选对没选对」比把列名再重复一遍有用。
+       * 样本行按列补齐过（probe 里 `cells` 补到 `len(columns)`），所以下标对得上；
+       * 只取前 8 列，再往后样本里就没有了。
+       */
+      const sampleOf = (group, column) => {
+        if (!column) return ""
+        const sheet = (group.sheets || []).find((item) => item.include
+          && (item.columns || []).includes(column))
+        if (!sheet) return ""
+        const index = (sheet.columns || []).indexOf(column)
+        const values = (sheet.samples || [])
+          .map((row) => (Array.isArray(row) ? row[index] : ""))
+          .filter((value) => value !== "" && value !== null && value !== undefined)
+        return values.slice(0, 2).join(" / ")
+      }
+
+      const fieldRow = (group, field) => {
+        const current = group.mapping[field.key] || ""
+        const src = (group.sources || {})[field.key]
+        const fromRule = !!src && current === src.column
+        const note = fromRule ? sourceText(field.key, src) : ""
+        // 保留列名（如「账号(标题区)」）不是真列：已经选上了，也要能出现在下拉里
+        const columns = [...(group.columns || [])]
+        for (const extra of group.synthetic || []) {
+          if (!columns.includes(extra)) columns.push(extra)
+        }
+        if (current && !columns.includes(current)) columns.unshift(current)
+        return h(React.Fragment, { key: field.key },
+          h("span", { className: "jw-muted jw-small" }, field.label),
+          h("select", {
+            className: "jw-select",
+            value: current,
+            onChange: (event) => setGroupField(group.id, field.key, event.target.value),
+          },
+          h("option", { value: "" }, "—"),
+          columns.map((column) => h("option", {
+            key: column, value: column,
+          }, fromRule && column === current ? `${column}（${note}）` : column))),
+          h("span", {
+            className: "jw-muted jw-small jw-map-sample",
+            title: fromRule ? note : sampleOf(group, current),
+          }, fromRule ? note : sampleOf(group, current)))
+      }
+
+      const mappingBlock = (group) => {
+        if (!group.kind) {
+          return h("div", { className: "jw-muted jw-small", style: { marginTop: 6 } },
+            t("pickGroupHint"))
+        }
+        const required = fieldsOf(group.required, group.required_labels)
+        const optional = fieldsOf(group.optional, group.optional_labels)
+        const miss = required.filter((field) => !group.mapping[field.key])
+        const used = new Set(Object.values(group.mapping || {}))
+        const unused = (group.columns || []).filter((column) => !used.has(column))
+        const open = group.expanded !== false
+        const optOpen = group.optionalOpen === true
+        return h("div", null,
+          h("div", { className: "jw-maphead" },
+            h("span", { className: `jw-chip${miss.length ? " warn" : " on"}` },
+              miss.length
+                ? `${t("reqMissing")} ${miss.length}`
+                : `${t("reqDone")} ${required.length}/${required.length}`),
+            miss.length > 0 && h("span", { className: "jw-muted jw-small" },
+              miss.map((field) => field.label).join("、")),
+            h("span", { className: "jw-spacer" }),
+            h("button", {
+              className: "jw-btn jw-btn-ghost jw-btn-tiny",
+              "aria-expanded": open ? "true" : "false",
+              onClick: () => patchGroup(group.id, { expanded: !open }),
+            }, h(Icon, { name: open ? "chevron-down" : "chevron-right", size: 13 }),
+              open ? t("fold") : t("expand"))),
+          (open || miss.length > 0) && h("div", { className: "jw-map" },
+            required.map((field) => fieldRow(group, field)),
+            optOpen && optional.map((field) => fieldRow(group, field))),
+          // 可选字段默认收起：它们读表时已经自动认好了，人多半不会去动，
+          // 而一组摊开六七个可选字段，页面就长了一倍
+          open && optional.length > 0 && h("button", {
+            className: "jw-btn jw-btn-ghost jw-btn-tiny jw-optbtn",
+            "aria-expanded": optOpen ? "true" : "false",
+            onClick: () => patchGroup(group.id, { optionalOpen: !optOpen }),
+          }, h(Icon, { name: optOpen ? "chevron-down" : "chevron-right", size: 13 }),
+            optOpen ? t("foldOptional") : fill(t("showOptional"), { n: optional.length })),
+          unused.length > 0 && h("div", { className: "jw-unused" },
+            h("b", null, `${unused.length} ${t("unusedCols")}`),
+            unused.slice(0, 8).map((column) => h("span", {
+              key: column, className: "jw-tag",
+            }, column)),
+            unused.length > 8
+              && h("span", null, `${t("andMore")} ${unused.length} ${t("cols")}`),
+            h("div", { className: "jw-unused-hint" }, t("unusedHint"))),
+          group.error && h("div", { className: "jw-banner err" },
+            h(Icon, { name: "alert", size: 14 }), h("span", null, group.error)))
+      }
+
+      /**
+       * 组里的表清单：默认只摆前几张，其余收在「展开全部」后面。
+       *
+       * 12 个月的流水就是 12 行，原来一张表一行全摊开，把下面的字段映射挤到
+       * 屏幕外面去了——而人真正要配的是映射，表头行只在探测没把握时才要逐张看。
+       * 上面那一行先报总数和「几张待确认」，要看再展开。
+       */
+      const SHEETS_SHOWN = 4
+      const sheetsBlock = (group) => {
+        const sheets = group.sheets || []
+        const included = sheets.filter((sheet) => sheet.include).length
+        const pending = sheets.filter((sheet) => !sheet.confident
+          || !sheet.columns.length).length
+        const open = sheets.length <= SHEETS_SHOWN || group.sheetsOpen === true
+        const shown = open ? sheets : sheets.slice(0, SHEETS_SHOWN)
+        return h("div", { className: "jw-sheets" },
+          // 只有一张表时不摆这一行：卡片头上已经写着「1 张表」了
+          sheets.length > 1 && h("div", { className: "jw-sheets-head" },
+            h("span", { className: "jw-muted jw-small" },
+              fill(t("groupSheets"), { n: sheets.length })),
+            h("span", { className: "jw-muted jw-small" },
+              fill(t("sheetsIncluded"), { n: included })),
+            pending > 0 && h("span", { className: "jw-chip warn" },
+              fill(t("sheetsPending"), { n: pending })),
+            h("span", { className: "jw-spacer" }),
+            sheets.length > SHEETS_SHOWN && h("button", {
+              className: "jw-btn jw-btn-ghost jw-btn-tiny",
+              "aria-expanded": open ? "true" : "false",
+              onClick: () => patchGroup(group.id, { sheetsOpen: !open }),
+            }, h(Icon, { name: open ? "chevron-down" : "chevron-right", size: 13 }),
+              open ? t("fold") : fill(t("showAllSheets"), { n: sheets.length }))),
+          shown.map((sheet) => {
+            const key = keyOf(sheet)
+            const bad = !sheet.columns.length
+            const label = sheet.name
+              ? `${sheet.file || ""} · ${sheet.name}`
+              : (sheet.file || t("sheetName"))
+            return h("div", { key, className: `jw-sheetrow${bad ? " off" : ""}` },
+              h("label", { className: "jw-sheetrow-name", title: label },
+                h("input", {
+                  type: "checkbox", checked: !!sheet.include && !bad,
+                  disabled: bad,
+                  onChange: (event) => patchSheet(group.id, key, {
+                    include: event.target.checked,
+                  }),
+                }),
+                h("span", null, label)),
+              h("span", { className: "jw-sheetrow-head" },
+                t("headerRow"),
+                h("input", {
+                  className: "jw-input", type: "number", min: 0,
+                  value: sheet.header_row,
+                  disabled: bad,
+                  onChange: (event) => patchSheet(group.id, key, {
+                    header_row: Number(event.target.value),
+                  }),
+                  onBlur: (event) => {
+                    if (Number(event.target.value) !== sheet.read_row) {
+                      rescanSheet(group.id, {
+                        ...sheet, header_row: Number(event.target.value),
+                      })
+                    }
+                  },
+                })),
+              h("span", { className: "jw-sheetrow-flags" },
+                sheet.hidden && h("span", { className: "jw-chip" }, t("hiddenSheet")),
+                sheet.confident
+                  ? h("span", { className: "jw-chip on" }, t("sheetOk"))
+                  : h("span", { className: "jw-chip warn" }, t("sheetCheck"))),
+              h("span", { className: "jw-sheetrow-cols" },
+                bad ? (sheet.reason || "没有列名") : `${sheet.columns.length} 列`))
+          }))
+      }
+
+      const groupCard = (group) => {
+        const included = group.sheets.filter((sheet) => sheet.include).length
+        // 账只允许一组表头：已经有一组账时，别的组不能再选账
+        const ledgerTaken = taken.has("ledger")
+          || groups.some((item) => item.id !== group.id && item.kind === "ledger")
+        return h("div", { key: group.id, className: "jw-filecard" },
+          h("div", { className: "jw-row" },
+            h(Icon, { name: "table", size: 15 }),
+            h("strong", null, `${group.columns.length} 列`),
+            h("span", { className: "jw-muted jw-small" },
+              fill(t("groupSheets"), { n: group.sheets.length })),
+            h("span", { className: "jw-spacer" }),
+            h("select", {
+              className: "jw-select", value: group.kind || "",
+              onChange: (event) => chooseKind(group.id, event.target.value),
+            },
+            h("option", { value: "" }, t("ignoreGroup")),
+            (kinds || []).map((item) => h("option", {
+              key: item.id, value: item.id,
+              disabled: taken.has(item.id)
+                || (item.id === "ledger" && ledgerTaken),
+            }, `${item.label}${taken.has(item.id) ? ` · ${t("kindAdded")}` : ""}`)))),
+          h("div", { className: "jw-muted jw-small", style: { marginTop: 4 } },
+            group.columns.slice(0, 8).join(" · ")
+            + (group.columns.length > 8 ? " …" : "")),
+          (group.aiIgnored || group.aiNote) && h("div", {
+            className: "jw-ai-marks",
+          },
+          group.aiIgnored && h("span", { className: "jw-ai-mark" }, t("aiIgnoreHint")),
+          group.aiNote && h("span", { className: "jw-ai-mark history" },
+            `${t("aiNote")}：${group.aiNote}`)),
+          (group.history || []).length > 0 && h("div", { className: "jw-ai-marks" },
+            h("span", { className: "jw-ai-mark history" }, fill(t("aiHistory"), {
+              text: group.history.map((item) => (
+                `${item.kind} · ${item.source === "ai-confirmed" ? "AI 确认" : "人工"} · ×${item.hits || 0}`))
+                .join("；"),
+            })),
+            group.history.some((item) => item.kind === group.kind
+              && JSON.stringify(item.mapping || {}) === JSON.stringify(group.mapping || {}))
+              && h("span", { className: "jw-ai-mark history" }, t("aiFromHistory"))),
+          (group.accounts || []).length > 0 && h("div", {
+            className: "jw-muted jw-small", style: { marginTop: 4 },
+          }, group.account_conflict
+            ? `表头区找到 ${group.accounts.length} 个账号：`
+              + group.accounts.map((item) => `${item.value}（${item.label}）`).join("、")
+              + "；列里有账号时以列为准"
+            : `表头区账号：${group.accounts[0].value}（${group.accounts[0].label}）`),
+          group.direction && !group.direction_conflict && h("div", {
+            className: "jw-muted jw-small", style: { marginTop: 4 },
+          }, group.direction.basis === "sign"
+            ? (group.direction.assumed
+              ? t("directionAssumedHint")
+              : fill(t("directionSignHint"), { col: group.direction.column }))
+            : fill(t("directionHint"), {
+              col: group.direction.column,
+              values: [...(group.direction.income || []),
+                ...(group.direction.expense || [])].join("/"),
+            })),
+          group.party && !group.party_conflict && h("div", {
+            className: "jw-muted jw-small", style: { marginTop: 4 },
+          }, fill(t("partyHint"), {
+            payer: group.party.income, payee: group.party.expense,
+          })),
+          sheetsBlock(group),
+          mappingBlock(group),
+          group.kind && included === 0
+            && h("div", { className: "jw-chip warn", style: { marginTop: 6 } },
+              t("groupNeedSheet")))
+      }
+
+      // 配好的组：选了类型、至少一张表参与、必须字段齐
+      const selected = groups.filter((group) => group.kind
+        && group.sheets.some((sheet) => sheet.include))
+      const gaps = []
+      for (const group of selected) {
+        const required = fieldsOf(group.required, group.required_labels)
+        const groupLabel = kindOf(group.kind)?.label || group.kind
+        for (const field of required) {
+          if (!group.mapping[field.key]) {
+            gaps.push({ key: `${group.id}:${field.key}`,
+                        label: `${groupLabel}：${field.label}`, n: 1 })
+          }
+        }
+      }
+      const ledgerCount = selected.filter((group) => group.kind === "ledger").length
+      const oneLedger = ledgerCount <= 1
+      const canCreate = !!selected.length && gaps.length === 0
+        && oneLedger && !working && (!isAi || aiStatus === "proposed")
+
+      const flowAt = working === "upload" || working === "scan" ? 1
+        : canCreate ? 3
+          : groups.length ? 2
+            : staged ? 1 : 0
+      const flowSteps = [
+        { key: "flowUpload", meta: staged
+          ? fill(t("stagedFiles"), { n: staged.files.length }) : "" },
+        { key: "flowScan", meta: groups.length
+          ? fill(t("flowGroups"), { n: groups.length }) : "" },
+        { key: "flowFields", meta: selected.length
+          ? (gaps.length ? fill(t("flowGaps"), { n: gaps.length }) : t("reqDone")) : "" },
+        { key: "flowCreate", label: t("addToWorkspace"),
+          meta: canCreate ? t("flowReadyOne") : "" },
+      ]
+      const flow = () => h("ol", { className: "jw-stepper jw-flow" },
+        flowSteps.map((step, index) => h("li", {
+          key: step.key,
+          className: `jw-stepitem${index < flowAt ? " done" : index === flowAt ? " running" : ""}`,
+        },
+        h("span", { className: "jw-stepnode" },
+          index < flowAt ? h(Icon, { name: "check", size: 12 }) : String(index + 1)),
+        h("span", { className: "jw-stepbody" },
+          h("span", { className: "jw-steplabel" }, step.label || t(step.key)),
+          h("span", { className: "jw-stepmeta" }, step.meta)),
+        index < flowSteps.length - 1 && h("span", { className: "jw-stepconn" }))))
+
+      const cleanMappingOf = (mapping) => {
+        const out = {}
+        for (const [key, value] of Object.entries(mapping || {})) {
+          if (value === undefined || value === null) continue
+          const column = String(value).trim()
+          if (column) out[String(key).trim()] = column
+        }
+        return out
+      }
+      const mapSig = (mapping) => JSON.stringify(
+        Object.keys(cleanMappingOf(mapping)).sort()
+          .map((key) => [key, cleanMappingOf(mapping)[key]]))
+
+      /** 最终提交是否与 AI 方案一致（含忽略组、参与表与表头行）→ source=ai-confirmed。 */
+      const aiUnchanged = () => {
+        if (!isAi) return false
+        const baseScan = aiState?.scan || scan
+        const proposed = aiState?.proposal?.groups || []
+        const scanGroups = baseScan?.groups || []
+        if (!proposed.length || !scanGroups.length) return false
+        const propBy = new Map(proposed.map((item) => [String(item.group_id || ""), item]))
+        const finalBy = new Map(groups.map((group) => [String(group.id || ""), group]))
+        for (const scanGroup of scanGroups) {
+          const sid = String(scanGroup.id || "")
+          const prop = propBy.get(sid)
+          if (!prop) return false
+          const finalGroup = finalBy.get(sid)
+          const propKind = String(prop.kind || "").trim() || "ignore"
+          const finalKind = String(finalGroup?.kind || "").trim() || "ignore"
+          if (propKind !== finalKind) return false
+          if (propKind !== "ignore"
+              && mapSig(prop.mapping) !== mapSig(finalGroup?.mapping)) {
+            return false
+          }
+          const origSheets = (baseScan?.sheets || []).filter((item) => (
+            String(item.group_id || "") === sid || item.group === scanGroup.group))
+          const expected = new Map(origSheets.map((item) => [
+            `${item.file}\u0000${item.sheet || ""}`, item]))
+          if ((finalGroup?.sheets || []).length !== origSheets.length) return false
+          for (const sheet of finalGroup?.sheets || []) {
+            const orig = expected.get(`${sheet.file}\u0000${sheet.name || ""}`)
+            if (!orig) return false
+            if (Number(sheet.header_row ?? 0) !== Number(orig.header_row ?? 0)) return false
+            const origInclude = (orig.columns || []).length > 0 && !orig.error
+            if (!!sheet.include !== !!origInclude) return false
+          }
+        }
+        return true
+      }
+
+      const create = async () => {
+        if (!canCreate) return
         setBusy(true)
         onError("")
         try {
+          const payloadGroups = selected.map((group) => ({
+            kind: group.kind,
+            signature: group.signature,
+            columns: group.columns,
+            mapping: group.mapping,
+            sheets: group.sheets.filter((sheet) => sheet.include).map((sheet) => ({
+              file: sheet.path || sheet.file,
+              name: sheet.name,
+              header_row: sheet.header_row,
+              header_rows: sheet.header_rows,
+              include: true,
+              hidden: sheet.hidden,
+              columns: sheet.columns,
+            })),
+          }))
           const data = await api.post("/tasks", {
-            file: uploaded.path, name: name || uploaded.name, mapping, domain: domain.id,
+            id: task.id,
+            groups: payloadGroups,
+            ...(isAi ? { source: aiUnchanged() ? "ai-confirmed" : "manual" } : {}),
           })
-          reset()
-          setName("")
+          setGroups([])
+          setScan(null)
+          setStaged(null)
+          const unknown = (data.task.datasets || [])
+            .filter((item) => item.kind === "ledger")
+            .flatMap((item) => item.unknown || [])
           // 归一化之后还有对不上的科目：先停下让人对一遍（这一步改的是全局别名表，
           // 所以只在配账时问，跑起来之后再问就晚了）
-          if ((data.task.unknown || []).length) {
+          if (unknown.length) {
             setAlign({ task: data.task, standard: data.task.standard || [], picks: {} })
             return
           }
@@ -2055,10 +4226,10 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
-      }, [api, uploaded, name, mapping, domain, onCreated, onError, setBusy, t])
+      }
 
       // 把选好的对应关系写进别名表，然后重新解析这份账（还剩的继续对）
-      const applySubjects = useCallback(async () => {
+      const applySubjects = async () => {
         if (!align) return
         const pairs = Object.fromEntries(
           Object.entries(align.picks).filter(([, target]) => target))
@@ -2067,7 +4238,10 @@ window.__ModuleLoader__.load({
         onError("")
         try {
           const data = await api.post("/tasks/subjects", { id: align.task.id, pairs })
-          if ((data.task.unknown || []).length) {
+          const unknown = (data.task.datasets || [])
+            .filter((item) => item.kind === "ledger")
+            .flatMap((item) => item.unknown || [])
+          if (unknown.length) {
             setAlign({
               ...align, task: data.task,
               standard: data.task.standard || align.standard, picks: {},
@@ -2077,44 +4251,17 @@ window.__ModuleLoader__.load({
             await onCreated(data.task)
           }
         } catch (error) {
-          // 这一步不是"创建任务"：任务已经建好了，失败的是写别名表 / 重新识别
           onError(`${t("alignFailed")}: ${error.message}`)
         } finally {
           setBusy(false)
         }
-      }, [align, api, onCreated, onError, setBusy, t])
-
-      const skipAlign = useCallback(() => {
-        const task = align?.task
+      }
+      const skipAlign = () => {
+        const saved = align?.task
         setAlign(null)
-        if (task) onCreated(task)
-      }, [align, onCreated])
-
-      // ── 还没选层：先问"你要处理什么数据" ──
-      // 这一问不是为了限定能用哪些功能，而是把字段空间裁到这一层的几个字段。
-      if (!domain) {
-        return h("div", { className: "jw-card" },
-          h("header", null,
-            h("h3", null, t("pickDomain")),
-            h("span", { className: "jw-muted jw-small" }, t("pickDomainHint"))),
-          h("div", { className: "jw-domcards" }, (domains || []).map((item) => {
-            const live = (features || []).some(
-              (feature) => feature.domain === item.id && feature.available !== false)
-            return h("button", {
-              key: item.id,
-              className: `jw-domcard${live ? "" : " off"}`,
-              onClick: () => { setDomainId(item.id); reset(); setName("") },
-            },
-            h("span", { className: "jw-domcard-name" }, item.name),
-            item.description && h("span", { className: "jw-domcard-desc" }, item.description),
-            h("span", { className: "jw-domcard-meta" },
-              `${fill(t("uploadTo"), { name: item.inputs?.[0]?.label || t("file") })}`
-              + ` · ${fill(t("domainCount"), { n: (item.features || []).length })}`),
-            !live && h("span", { className: "jw-domcard-meta" }, t("soon")))
-          })))
+        if (saved) onCreated(saved)
       }
 
-      // ── 科目对不上：先对一遍，再让它去跑 ──
       if (align) {
         const rows = align.task.unknown || []
         const picked = Object.values(align.picks || {}).filter(Boolean).length
@@ -2123,27 +4270,29 @@ window.__ModuleLoader__.load({
             h("h3", null, t("alignTitle")),
             h("span", { className: "jw-muted jw-small" }, align.task.name),
             h("span", { className: "jw-spacer" }),
-            h("span", { className: "jw-chip warn" }, String(rows.length))),
-          h("p", { className: "jw-muted jw-small", style: { marginTop: 0 } }, t("alignHint")),
-          rows.map((item) => h("div", {
-            key: item.name, className: "jw-row", style: { marginBottom: 8 },
-          },
-          h("span", {
-            style: { minWidth: 140 },
-            title: (item.raw_names || []).join(" / "),
-          }, item.name),
-          h("span", { className: "jw-muted jw-small", style: { minWidth: 90 } },
-            fill(t("alignVouchers"), { n: item.vouchers })),
-          h("select", {
-            className: "jw-select",
-            value: align.picks[item.name] || "",
-            onChange: (event) => setAlign((current) => ({
-              ...current,
-              picks: { ...current.picks, [item.name]: event.target.value },
+            h("span", { className: `jw-chip${picked ? " on" : " warn"}` },
+              fill(t("alignProgress"), { picked, total: rows.length }))),
+          h("p", { className: "jw-muted jw-small jw-alignhint" }, t("alignHint")),
+          h("div", { className: "jw-alignlist" },
+            rows.map((item) => {
+              const raw = (item.raw_names || []).filter((name) => name !== item.name)
+              return h("div", { key: item.name, className: "jw-alignrow" },
+                h("div", { className: "jw-alignrow-name" },
+                  h("span", null, item.name),
+                  raw.length > 0 && h("span", { className: "jw-muted jw-small" }, raw.join(" / "))),
+                h("span", { className: "jw-muted jw-small jw-alignrow-n" },
+                  fill(t("alignVouchers"), { n: item.vouchers })),
+                h("select", {
+                  className: "jw-select",
+                  value: align.picks[item.name] || "",
+                  onChange: (event) => setAlign((current) => ({
+                    ...current,
+                    picks: { ...current.picks, [item.name]: event.target.value },
+                  })),
+                },
+                h("option", { value: "" }, t("alignPick")),
+                (align.standard || []).map((name) => h("option", { key: name, value: name }, name))))
             })),
-          },
-          h("option", { value: "" }, t("alignPick")),
-          (align.standard || []).map((name) => h("option", { key: name, value: name }, name))))),
           h("div", { className: "jw-actions" },
             h("button", {
               className: "jw-btn jw-btn-primary",
@@ -2155,146 +4304,714 @@ window.__ModuleLoader__.load({
             }, t("alignSkip"))))
       }
 
-      const required = inspect?.required || []
-      const optional = inspect?.optional || []
-      const unused = inspect?.unused || []
-      const columns = inspect?.columns || []
-      const preview = inspect?.preview || []
-      // 缺哪些：以"当前选择"为准，服务端给的 status 只是初值（人改过就不准了）
-      const miss = required.filter((item) => !mapping[item.key])
-      // 样例跟着选择走：选了别的列也能立刻看到那列长什么样
-      const samplesOf = (column) => {
-        if (!column) return ""
-        const values = preview.map((row) => row[column])
-          .filter((value) => value !== null && value !== undefined && String(value) !== "nan")
-        return values.slice(0, 2).map((value) => String(value)).join(" / ")
+      // 后端还是旧版本（`/features` 没带 kinds）：页面画不出类型选择，
+      // 也没法算门槛。直接说清楚要重启插件，别让人对着一片空白猜。
+      if (!(kinds || []).length) {
+        return h("div", { className: "jw-card" },
+          h("header", null,
+            h("h3", null, fill(t("addDataset"), { name: task.name })),
+            h("span", { className: "jw-spacer" }),
+            onCancel && h("button", {
+              className: "jw-btn jw-btn-ghost jw-btn-tiny",
+              onClick: () => { dropUploads(); onCancel() },
+            }, t("back"))),
+          h("div", { className: "jw-banner err" },
+            h(Icon, { name: "alert", size: 15 }),
+            h("span", null, t("kindsMissing"))))
       }
-      const fieldRow = (item) => h(React.Fragment, { key: item.key },
-        h("span", { className: "jw-muted jw-small" }, item.label,
-          item.required && h("span", { className: "jw-req" }, "*")),
-        h("select", {
-          className: "jw-select",
-          value: mapping[item.key] || "",
-          onChange: (event) => {
-            const value = event.target.value
-            setMapping((current) => {
-              const next = { ...current }
-              if (value) next[item.key] = value
-              else delete next[item.key]
-              return next
+
+      /** 一份资料的卡：已经在这个工作区里。 */
+      const datasetCard = ({ kindId, files, rows, mapping }) => {
+        const target = kindOf(kindId)
+        const fields = Object.keys(mapping || {}).length
+        // 流水一加就是十几份文件，全列出来会把这一行撑成一条、还把统计挤成竖排。
+        // 只报首份 + 份数，全名留在悬停里（工作区栏和详情页也看得到）
+        const names = files.map((file) => file.name)
+        const filesText = names.length > 1
+          ? `${names[0]} ${fill(t("filesMore"), { n: names.length })}`
+          : (names[0] || "")
+        return h("div", { key: kindId, className: "jw-datarow", title: names.join(" · ") },
+          h(Icon, { name: KIND_ICON[kindId] || "table", size: 16 }),
+          h("span", { className: "jw-datarow-name" }, target?.label || kindId),
+          h("span", { className: "jw-muted jw-small jw-datarow-files" }, filesText),
+          h("span", { className: "jw-datarow-stats" }, [
+            rows ? `${fmtNumber(rows)} ${t("rows")}` : "",
+            fields ? `${fields} ${t("fieldsShort")}` : t("fieldsAutoShort"),
+          ].filter(Boolean).join(" · ")))
+      }
+
+      const scanSummaryOf = (value) => {
+        const groupList = value?.groups || []
+        const sheetList = value?.sheets || []
+        const warnings = []
+        for (const item of sheetList) {
+          const label = item.sheet ? `${item.file} · ${item.sheet}` : (item.file || "")
+          if (item.error) warnings.push(`${label}：${item.error}`)
+          else if (!(item.columns || []).length) warnings.push(`${label}：${item.reason || "没有列名"}`)
+          else if (item.confident === false) {
+            warnings.push(`表头置信度低：${label}（第 ${Number(item.header_row || 0) + 1} 行）`)
+          } else if (item.reason) warnings.push(`${label}：${item.reason}`)
+        }
+        for (const group of groupList) {
+          if (group.account_conflict) {
+            warnings.push(`表头区有多个不同账号：${(group.accounts || []).map((item) => item.value).join("、")}`)
+          }
+          if (group.direction_conflict) warnings.push("组内不同表的收支方向列不一致")
+          if (group.party_conflict) warnings.push("组内不同表的交易方列不一致")
+        }
+        return { groups: groupList.length, sheets: sheetList.length, warnings: [...new Set(warnings)] }
+      }
+
+      const copyAiText = async (text) => {
+        try {
+          await navigator.clipboard.writeText(text)
+          setAiCopied(true)
+          window.setTimeout(() => setAiCopied(false), 2000)
+        } catch {
+          // 剪贴板不可用：文本仍在 pre 里，人可以手动选
+        }
+      }
+
+      const promptBlock = (text) => h("div", { style: { marginTop: 4 } },
+        h("div", { className: "jw-muted jw-small" }, t("aiPromptTitle")),
+        h("pre", { className: "jw-ai-prompt" }, text),
+        h("div", { className: "jw-actions", style: { marginTop: 6 } },
+          h("button", {
+            type: "button", className: "jw-btn jw-btn-tiny",
+            onClick: () => copyAiText(text),
+          }, h(Icon, { name: "link", size: 13 }),
+          aiCopied ? t("aiCopied") : t("aiCopyPrompt"))))
+
+      const aiPanel = () => {
+        if (!isAi) return null
+        if (aiResuming) {
+          return h("div", { className: "jw-ai-panel" },
+            h("div", { className: "jw-ai-panel-head" },
+              h(Icon, { name: "loader", size: 15, className: "spin" }),
+              h("span", { className: "jw-chip warn" }, t("aiResuming"))))
+        }
+        if (aiStatus === "idle" || aiStatus === "uploading" || aiStatus === "scanning") {
+          return null
+        }
+        const summary = scanSummaryOf(scan)
+        const prompt = promptTextOf()
+        const showPrompt = aiStatus === "timeout"
+          || (["asking", "analyzing", "error", "scanned"].includes(aiStatus) && !!aiPrompt)
+        const warnings = aiStatus === "proposed"
+          ? (aiState?.validation?.warnings || [])
+          : []
+        const chip = (() => {
+          if (aiStatus === "scanned") {
+            return h("span", {
+              className: `jw-chip${summary.groups > 0 ? " on" : " warn"}`,
+            }, fill(t("aiScanned"), { groups: summary.groups, sheets: summary.sheets }))
+          }
+          if (aiStatus === "asking" || aiStatus === "analyzing") {
+            return h("span", { className: "jw-chip warn" },
+              h(Icon, { name: "loader", size: 12, className: "spin" }),
+              ` ${t("aiAnalyzing")}`)
+          }
+          if (aiStatus === "timeout") return h("span", { className: "jw-chip warn" }, t("aiTimeoutChip"))
+          if (aiStatus === "proposed") return h("span", { className: "jw-chip on" }, t("aiProposed"))
+          return h("span", { className: "jw-chip bad" }, t("aiConfigFailed"))
+        })()
+        const actions = []
+        if (aiStatus === "scanned") {
+          actions.push(h("button", {
+            key: "ask", className: "jw-btn jw-btn-primary jw-btn-tiny",
+            disabled: !!working || summary.groups === 0,
+            onClick: askAi,
+          }, h(Icon, { name: "sparkle", size: 13 }), t("aiAskAi")))
+        }
+        if (["timeout", "error", "proposed", "asking", "analyzing"].includes(aiStatus)) {
+          actions.push(h("button", {
+            key: "reask", className: "jw-btn jw-btn-tiny",
+            disabled: !!working, onClick: askAi,
+          }, h(Icon, { name: "rotate-ccw", size: 13 }), t("aiReask")))
+        }
+        actions.push(h("button", {
+          key: "cancel", className: "jw-btn jw-btn-ghost jw-btn-tiny",
+          disabled: !!working && aiStatus !== "asking",
+          onClick: () => { cancelAi().finally(() => onCancel?.()) },
+        }, t("aiCancel")))
+        return h("div", { className: "jw-ai-panel" },
+          h("div", { className: "jw-ai-panel-head" },
+            h(Icon, { name: "sparkle", size: 15 }),
+            chip,
+            h("span", { className: "jw-spacer" }),
+            actions),
+          aiStatus === "scanned" && (summary.groups === 0
+            ? h("div", { className: "jw-muted jw-small" }, t("aiScanNone"))
+            : h("div", null,
+              h("div", { className: "jw-muted jw-small" }, t("aiScanHint")),
+              h("ul", { className: "jw-ai-summary" },
+                (scan?.groups || []).map((groupItem) => h("li", { key: groupItem.id },
+                  `${(groupItem.columns || []).length} ${t("cols")} · `
+                  + `${fill(t("groupSheets"), { n: (groupItem.sheets || []).length })}`
+                  + `${(groupItem.columns || []).length
+                    ? ` · ${groupItem.columns.slice(0, 6).join(" · ")}` : ""}`))),
+              summary.warnings.length > 0 && h("div", { className: "jw-ai-marks" },
+                summary.warnings.slice(0, 6).map((warning, index) => h("span", {
+                  key: `${index}-${warning}`, className: "jw-ai-mark", title: warning,
+                }, warning))))),
+          (aiStatus === "asking" || aiStatus === "analyzing")
+            && h("div", { className: "jw-muted jw-small" }, t("aiAnalyzingHint")),
+          aiStatus === "timeout" && h("div", { className: "jw-banner", style: { margin: 0 } },
+            h(Icon, { name: "clock", size: 14 }), h("span", null, t("aiTimeout"))),
+          aiStatus === "error" && h("div", { className: "jw-banner err", style: { margin: 0 } },
+            h(Icon, { name: "alert", size: 14 }),
+            h("span", null, aiState?.error || t("aiConfigFailed"))),
+          aiStatus === "proposed" && h("div", { className: "jw-muted jw-small" }, t("aiProposedHint")),
+          aiStatus === "proposed" && warnings.length > 0 && h("div", { className: "jw-ai-marks" },
+            warnings.slice(0, 6).map((item, index) => h("span", {
+              key: `${index}-${item.message || item}`,
+              className: "jw-ai-mark",
+            }, String(item.message || item)))),
+          showPrompt && promptBlock(aiPrompt || prompt))
+      }
+
+      const showAiGroups = !isAi || aiStatus === "proposed"
+
+      return h("div", { className: "jw-card" },
+        h("header", null,
+          h("h3", null, isAi ? t("aiUploadTitle") : fill(t("addDataset"), { name: task.name })),
+          h("span", { className: "jw-muted jw-small" }, isAi ? t("aiUploadHint") : t("addDatasetHint")),
+          h("span", { className: "jw-spacer" }),
+          onCancel && h("button", {
+            className: "jw-btn jw-btn-ghost jw-btn-tiny",
+            onClick: closeDialog,
+          }, h(Icon, { name: "arrow-left", size: 14 }), t("back"))),
+
+        !isAi && flow(),
+
+        // 工作区里已经有的资料：一眼看到还缺什么
+        (task.datasets || []).length > 0 && h("div", { className: "jw-datalist" },
+          (task.datasets || []).map((item) => datasetCard({
+            kindId: item.kind,
+            files: (item.files || []).map((file) => ({ name: file.filename })),
+            rows: item.prepared?.rows || (item.combo && item.combo.rows) || 0,
+            mapping: item.mapping || {},
+          }))),
+
+        dropZone(),
+
+        staged && h("div", { className: "jw-row", style: { marginTop: 8 } },
+          h("span", { className: "jw-chip on" },
+            fill(t("stagedFiles"), { n: staged.files.length })),
+          // 一次 21 份流水时把名字全摊开会变成一堵字墙：只留前两份，其余报个数
+          h("span", {
+            className: "jw-muted jw-small",
+            title: staged.files.map((file) => file.name).join(" · "),
+          }, staged.files.length > 2
+            ? `${staged.files.slice(0, 2).map((file) => file.name).join(" · ")} `
+              + fill(t("filesMore"), { n: staged.files.length })
+            : staged.files.map((file) => file.name).join(" · ")),
+          h("span", { className: "jw-spacer" }),
+          h("button", {
+            className: "jw-btn jw-btn-ghost jw-btn-tiny",
+            disabled: !!working,
+            onClick: () => {
+              if (isAi) cancelAi()
+              else { setStaged(null); setScan(null); setGroups([]); dropUploads() }
+            },
+          }, isAi ? t("cancel") : t("removeFile"))),
+
+        aiPanel(),
+
+        showAiGroups && groups.length > 0
+          ? h("div", null,
+            h("div", { className: "jw-section-label" }, isAi ? t("aiProposed") : t("pickGroup")),
+            h("div", { className: "jw-muted jw-small", style: { marginBottom: 6 } },
+              isAi ? t("aiProposedHint") : t("pickGroupHint")),
+            groups.map(groupCard))
+          : !isAi && working === "scan" && h("div", {
+            className: "jw-muted jw-small", style: { marginTop: 10 },
+          }, t("scanning")),
+
+        showAiGroups && gaps.length > 0 && h("div", { className: "jw-chip warn", style: { marginTop: 8 } },
+          fill(t("needFields"), { labels: gaps.map((item) => item.label).join("、") })),
+
+        showAiGroups && !oneLedger && h("div", { className: "jw-chip warn", style: { marginTop: 8 } },
+          t("oneLedgerGroup")),
+
+        showAiGroups && h("div", { className: "jw-footer" },
+          h("span", { className: "jw-spacer" }),
+          !canCreate && h("span", { className: "jw-muted jw-small" },
+            t("needOneGroup")),
+          h("button", {
+            className: "jw-btn jw-btn-primary",
+            disabled: !canCreate || !!working || !!busy,
+            onClick: create,
+          }, busy ? t("creating") : t("addToWorkspace"))))
+    }
+
+    /**
+     * 改已加入工作区的字段配置（v1 只改已有组的 kind + mapping）。
+     *
+     * 数据 / 文件 / 表头行不可改；保存走 `POST /tasks/config`，服务器校验并
+     * 重算派生。这里只做即时提示（缺必须字段时按钮禁用），最终以服务端为准。
+     */
+    function ConfigEdit({ api, t, task, kinds, busy, setBusy, onSaved, onCancel, onError, preset }) {
+      const labelOfKind = (id) => (kinds || []).find((item) => item.id === id)?.label || id
+      const rowsFromTask = useCallback(() => {
+        const out = []
+        for (const dataset of task?.datasets || []) {
+          for (const group of dataset.groups || []) {
+            const kind = group.kind || dataset.kind || ''
+            out.push({
+              key: group.id || `${kind}-${out.length}`,
+              id: group.id || '',
+              kind,
+              columns: Array.isArray(group.columns) ? group.columns : [],
+              mapping: { ...(group.mapping || {}) },
+              required: [], requiredLabels: [], optional: [], optionalLabels: [],
+              sources: {}, synthetic: [], autoMapping: {}, history: [],
+              loading: !!group.id, error: '',
             })
-          },
-        },
-        h("option", { value: "" }, "—"),
-        columns.map((column) => h("option", { key: column, value: column }, column))),
-        h("span", { className: "jw-muted jw-small" },
-          samplesOf(mapping[item.key]) || (item.samples || []).slice(0, 2).join(" / ")))
+          }
+        }
+        return out
+      }, [task])
+      const [rows, setRows] = useState(() => (
+        Array.isArray(preset?.rows) ? preset.rows : rowsFromTask()))
+      const booted = useRef(false)
+
+      const metaFields = (value) => ({
+        required: Array.isArray(value?.required) ? value.required : [],
+        requiredLabels: Array.isArray(value?.required_labels) ? value.required_labels : [],
+        optional: Array.isArray(value?.optional) ? value.optional : [],
+        optionalLabels: Array.isArray(value?.optional_labels) ? value.optional_labels : [],
+        sources: (value?.sources && typeof value.sources === 'object') ? value.sources : {},
+        synthetic: Array.isArray(value?.synthetic) ? value.synthetic : [],
+        autoMapping: (value?.mapping && typeof value.mapping === 'object') ? value.mapping : {},
+        history: Array.isArray(value?.history) ? value.history : [],
+      })
+
+      const loadMeta = useCallback(async (row, kind) => {
+        if (!row?.id) return null
+        const data = await api.post("/map", { kind, columns: row.columns || [] })
+        const value = data.map || {}
+        if (value.ok === false) throw new Error(value.error || "字段映射读取失败")
+        return metaFields(value)
+      }, [api])
+
+      useEffect(() => {
+        if (booted.current) return
+        booted.current = true
+        let stopped = false
+        const initial = Array.isArray(preset?.rows) ? preset.rows : rowsFromTask()
+        ;(async () => {
+          for (const row of initial) {
+            if (stopped || !row.id) continue
+            try {
+              const meta = await loadMeta(row, row.kind)
+              if (stopped || !meta) continue
+              setRows((current) => current.map((item) => (
+                item.key === row.key ? { ...item, ...meta, loading: false } : item)))
+            } catch (error) {
+              if (stopped) return
+              setRows((current) => current.map((item) => (
+                item.key === row.key ? { ...item, loading: false, error: error.message } : item)))
+            }
+          }
+        })()
+        return () => { stopped = true }
+      }, [loadMeta, preset, rowsFromTask])
+
+      const patchRow = (key, patch) => setRows((current) => current.map((row) => (
+        row.key === key ? { ...row, ...patch } : row)))
+
+      const setKind = useCallback(async (row, kind) => {
+        if (!kind || kind === row.kind) return
+        patchRow(row.key, { kind, loading: true, error: "" })
+        try {
+          const meta = await loadMeta(row, kind)
+          setRows((current) => current.map((item) => (
+            item.key === row.key && item.kind === kind
+              ? { ...item, ...(meta || {}), mapping: { ...((meta && meta.autoMapping) || {}) }, loading: false }
+              : item)))
+        } catch (error) {
+          setRows((current) => current.map((item) => (
+            item.key === row.key ? { ...item, loading: false, error: error.message } : item)))
+        }
+      }, [loadMeta])
+
+      const setField = (key, field, column) => setRows((current) => current.map((row) => {
+        if (row.key !== key) return row
+        const mapping = { ...row.mapping }
+        if (column) mapping[field] = column
+        else delete mapping[field]
+        return { ...row, mapping }
+      }))
+
+      const fieldsOf = (keys, labels) => (keys || []).map((key, index) => ({
+        key, label: (labels || [])[index] || key,
+      }))
+
+      const columnsOf = (row) => {
+        const set = new Set([...(row.columns || []), ...(row.synthetic || [])])
+        for (const value of Object.values(row.mapping || {})) {
+          if (value) set.add(String(value))
+        }
+        return [...set]
+      }
+
+      const historyOfField = (row, key) => {
+        for (const item of row.history || []) {
+          const column = item?.mapping?.[key]
+          if (column && column !== row.mapping?.[key]) return String(column)
+        }
+        return ""
+      }
+
+      const fieldRow = (row, field) => {
+        const columns = columnsOf(row)
+        const current = row.mapping?.[field.key] || ""
+        const auto = row.autoMapping?.[field.key] || ""
+        const history = historyOfField(row, field.key)
+        return [
+          h("label", { key: `${field.key}-label`, className: "jw-muted jw-small" }, field.label),
+          h("div", { key: `${field.key}-ctl`, className: "jw-row" },
+            h("select", {
+              className: "jw-select",
+              value: current,
+              disabled: !!busy || row.loading,
+              onChange: (event) => setField(row.key, field.key, event.target.value),
+            },
+            h("option", { value: "" }, "—"),
+            columns.map((column) => h("option", { key: column, value: column }, column))),
+            auto && auto !== current && h("button", {
+              type: "button", className: "jw-btn jw-btn-ghost jw-btn-tiny",
+              disabled: !!busy,
+              onClick: () => setField(row.key, field.key, auto),
+            }, `${t("configAutoHint")}：${auto}`),
+            history && h("button", {
+              type: "button", className: "jw-btn jw-btn-ghost jw-btn-tiny",
+              disabled: !!busy,
+              onClick: () => setField(row.key, field.key, history),
+            }, `${t("configHistoryHint")}：${history}`)),
+        ]
+      }
+
+      const rowCard = (row) => {
+        const required = fieldsOf(row.required, row.requiredLabels)
+        const optional = fieldsOf(row.optional, row.optionalLabels)
+        const historyText = (row.history || []).map((item) => (
+          `${item.kind} · ${item.source === "ai-confirmed" ? "AI 确认" : "人工"} · ×${item.hits || 0}`))
+        return h("div", { key: row.key, className: "jw-filecard" },
+          h("div", { className: "jw-row" },
+            h(Icon, { name: KIND_ICON[row.kind] || "table", size: 15 }),
+            h("strong", null, labelOfKind(row.kind)),
+            h("span", { className: "jw-muted jw-small" },
+              `${(row.columns || []).length} ${t("cols")} · ${row.id}`),
+            h("span", { className: "jw-spacer" }),
+            h("span", { className: "jw-muted jw-small" }, t("configKind")),
+            h("select", {
+              className: "jw-select",
+              value: row.kind,
+              disabled: !!busy || row.loading,
+              onChange: (event) => setKind(row, event.target.value),
+            }, (kinds || []).map((item) => h("option", {
+              key: item.id, value: item.id,
+            }, item.label)))),
+          historyText.length > 0 && h("div", { className: "jw-ai-marks" },
+            h("span", { className: "jw-ai-mark history" },
+              fill(t("aiHistory"), { text: historyText.join("；") }))),
+          h("div", { className: "jw-config-fields" },
+            required.flatMap((field) => fieldRow(row, field)),
+            optional.flatMap((field) => fieldRow(row, field))),
+          row.error && h("div", { className: "jw-banner err", style: { marginTop: 8 } },
+            h(Icon, { name: "alert", size: 14 }), h("span", null, row.error)))
+      }
+
+      const gaps = []
+      for (const row of rows) {
+        const required = fieldsOf(row.required, row.requiredLabels)
+        for (const field of required) {
+          if (!row.mapping?.[field.key]) {
+            gaps.push(`${labelOfKind(row.kind)}：${field.label}`)
+          }
+        }
+      }
+      const canSave = rows.length > 0 && !rows.some((row) => row.loading || row.error)
+        && gaps.length === 0 && !busy
+
+      const save = async () => {
+        if (!canSave) return
+        setBusy(true)
+        onError?.("")
+        try {
+          const data = await api.post("/tasks/config", {
+            id: task.id,
+            groups: rows.map((row) => ({
+              id: row.id, kind: row.kind, mapping: row.mapping || {},
+            })),
+          })
+          await onSaved(data.task)
+        } catch (error) {
+          onError?.(`${t("configFailed")}：${error.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return h("div", { className: "jw-card" },
+        h("header", null,
+          h("h3", null, t("configTitle")),
+          h("span", { className: "jw-muted jw-small" }, task?.name || ""),
+          h("span", { className: "jw-spacer" }),
+          h("button", {
+            className: "jw-btn jw-btn-ghost jw-btn-tiny", onClick: onCancel,
+          }, h(Icon, { name: "arrow-left", size: 14 }), t("back"))),
+        h("p", { className: "jw-muted jw-small", style: { margin: "4px 0 10px" } },
+          t("configHint")),
+        rows.length === 0
+          ? h("div", { className: "jw-banner err" },
+            h(Icon, { name: "alert", size: 15 }), h("span", null, t("configEmpty")))
+          : h("div", { className: "jw-stack" }, rows.map(rowCard)),
+        h("div", { className: "jw-config-actions" },
+          gaps.length > 0 && h("span", { className: "jw-chip warn" },
+            fill(t("needFields"), { labels: gaps.slice(0, 6).join("、") })),
+          h("span", { className: "jw-spacer" }),
+          h("button", {
+            className: "jw-btn", disabled: !!busy || rows.length === 0, onClick: onCancel,
+          }, t("cancel")),
+          h("button", {
+            className: "jw-btn jw-btn-primary", disabled: !canSave, onClick: save,
+          }, busy ? t("creating") : t("configSave"))))
+    }
+
+    /**
+     * 工作区首页提示未完成的 AI 上传批次。
+     *
+     * AI 只写草稿、不写 task.json；页面重开或切去会话再看回来时，如果首页没有
+     * 入口，就会像"AI 配置完了但工作区什么都没有"。草稿还在 uploads/b_* 里，
+     * 这里提示它并一键接回 AI 上传页；丢弃只删草稿，不影响工作区数据。
+     */
+    function IntakePendingBanner({ t, items, busy, onResume, onDiscard }) {
+      if (!Array.isArray(items) || !items.length) return null
+      const labelKey = (status) => {
+        if (status === "proposed") return "aiPendingProposed"
+        if (status === "analyzing") return "aiPendingAnalyzing"
+        if (status === "scanned") return "aiPendingScanned"
+        return "aiPendingUploaded"
+      }
+      return h("div", { className: "jw-pending-list" },
+        items.map((item) => {
+          const count = Array.isArray(item.files) ? item.files.length : 0
+          const proposed = item.status === "proposed"
+          const spinning = item.status === "analyzing"
+          return h("div", { key: item.batch, className: "jw-banner jw-pending-banner" },
+            h(Icon, {
+              name: proposed ? "sparkle" : spinning ? "loader" : "clock",
+              size: 15, className: spinning ? "spin" : "",
+            }),
+            h("span", { className: "jw-pending-text" },
+              fill(t(labelKey(item.status)), { n: count })),
+            h("span", { className: "jw-spacer" }),
+            h("button", {
+              className: "jw-btn jw-btn-tiny jw-btn-primary",
+              disabled: !!busy,
+              onClick: () => onResume?.(item.batch),
+            }, proposed ? t("aiPendingView") : t("aiPendingContinue")),
+            h("button", {
+              className: "jw-btn jw-btn-tiny jw-btn-ghost",
+              disabled: !!busy,
+              onClick: () => onDiscard?.(item.batch),
+            }, t("aiPendingDiscard")))
+        }))
+    }
+
+    /**
+     * 新建工作区：先建一个**空**的，再往里加资料。
+     *
+     * 为什么先空着：工作区是"一次分析的隔离边界"（每个工作区绑一个复核会话），
+     * 资料是后来陆续加的（先账、再流水）。要求建的时候就传齐，等于把"加资料"
+     * 堵死在创建流程里——真机上就是建完工作区，再想加流水找不到入口。
+     */
+    function WorkspaceCreate({ api, t, onCreated, onCancel, onError, setBusy, busy }) {
+      const [name, setName] = useState("")
+      // 名字必填：工作区建好之后没有改名的地方，空名字会被后端兜成
+      // 「工作区 12-11 14:22」，而且要跟着它一辈子
+      const named = name.trim().length > 0
+      const create = useCallback(async () => {
+        if (busy || !name.trim()) return
+        setBusy(true)
+        onError("")
+        try {
+          const data = await api.post("/tasks", { name, datasets: [] })
+          setName("")
+          await onCreated(data.task)
+        } catch (error) {
+          onError(`${t("taskCreate")}: ${error.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }, [api, busy, name, onCreated, onError, setBusy, t])
 
       return h("div", { className: "jw-card" },
         h("header", null,
           h("h3", null, t("taskNew")),
-          h("span", { className: "jw-muted jw-small" }, domain.name),
+          h("span", { className: "jw-muted jw-small" }, t("newWorkspaceHint")),
           h("span", { className: "jw-spacer" }),
-          h("button", {
-            className: "jw-btn jw-btn-ghost jw-btn-tiny",
-            onClick: () => { setDomainId(""); reset(); setName("") },
-          }, t("changeDomain"))),
+          onCancel && h("button", {
+            className: "jw-btn jw-btn-ghost jw-btn-tiny", onClick: onCancel,
+          }, h(Icon, { name: "arrow-left", size: 14 }), t("back"))),
 
-        // 这一层没有能跑的功能（成本计算还没接入）：说清楚，别让人配完才发现没处用
-        !ready && h("div", { className: "jw-banner", style: { marginBottom: 10 } },
-          t("domainNoFeature")),
-
-        h("div", { className: "jw-row", style: { marginBottom: 10 } },
-          h("span", { className: "jw-muted jw-small" }, t("taskName")),
-          h("input", {
-            className: "jw-input", style: { flex: 1, minWidth: 180, maxWidth: 320 },
-            placeholder: t("taskNameHint"), value: name,
-            onChange: (event) => setName(event.target.value),
-          })),
-
-        !inspect && h("div", null,
-          h("label", { className: "jw-drop" },
+        // 名字和按钮同一行：它们是一次动作的两半，隔着半张卡就散了
+        h("div", { className: "jw-newrow" },
+          h("label", { className: "jw-newrow-label" },
+            h("span", { className: "jw-muted jw-small" }, t("taskName")),
             h("input", {
-              ref: inputRef, type: "file", accept: ".xlsx,.xls,.xlsm,.csv",
-              style: { display: "none" },
-              onChange: (event) => {
-                const file = event.target.files?.[0]
-                if (file) pick(file)
-              },
-            }),
-            // 上传标的由层的输入角色生成，前端不写死"序时账"
-            h("div", null, fill(t("uploadTo"), { name: input?.label || t("file") })),
-            h("div", { className: "jw-muted jw-small" },
-              input?.hint || ".xlsx / .xls / .csv")),
-          working && h("div", { className: "jw-muted jw-small", style: { marginTop: 8 } }, working)),
+              className: "jw-input", placeholder: t("taskNameHint"), value: name,
+              autoFocus: true,
+              onChange: (event) => setName(event.target.value),
+              onKeyDown: (event) => { if (event.key === "Enter") create() },
+            })),
+          h("button", {
+            className: "jw-btn jw-btn-primary", disabled: !!busy || !named, onClick: create,
+          }, busy ? t("creating") : t("taskCreate"))),
 
-        inspect && h("div", null,
-          h("div", { className: "jw-row", style: { marginBottom: 10 } },
-            h("strong", null, inspect.filename),
-            h("span", { className: "jw-muted jw-small" },
-              `${fmtNumber(inspect.rows)} ${t("rows")} · ${columns.length} 列`),
-            h("span", { className: "jw-spacer" }),
-            h("button", {
-              className: "jw-btn jw-btn-ghost",
-              onClick: () => { setInspect(null); setUploaded(null) },
-            }, t("cancel"))),
-
-          // 配置页第一行就是结论：认全了就不展开，缺了自动展开
-          h("div", { className: "jw-maphead" },
-            h("span", { className: `jw-chip${miss.length ? " warn" : " on"}` },
-              miss.length
-                ? `${t("reqMissing")} ${miss.length}`
-                : `${t("reqDone")} ${required.length}/${required.length}`),
-            miss.length > 0 && h("span", { className: "jw-muted jw-small" },
-              miss.map((item) => item.label).join("、")),
-            h("span", { className: "jw-spacer" }),
-            h("button", {
-              className: "jw-btn jw-btn-ghost jw-btn-tiny",
-              onClick: () => setAdjust((value) => !value),
-            }, adjust ? t("fold") : t("expand"))),
-
-          // 表单只放"要确认的"：必需字段，加上人主动展开时才出现的可选字段
-          (adjust || miss.length > 0) && h("div", { className: "jw-map" },
-            required.concat(adjust ? optional : []).map(fieldRow)),
-
-          // 其余列默认"不参与"——这就是配置量不随列数增长的原因
-          unused.length > 0 && h("div", { className: "jw-unused" },
-            h("b", null, `${unused.length} ${t("unusedCols")}`), "：",
-            unused.slice(0, 8).map((item) => item.column).join("、"),
-            unused.length > 8 ? ` 等 ${unused.length} 列` : "",
-            ` —— ${t("unusedHint")}`),
-
-          h("div", { className: "jw-actions" },
-            h("button", {
-              className: "jw-btn jw-btn-primary",
-              disabled: miss.length > 0 || !!working || !!busy || !ready,
-              onClick: create,
-            }, busy ? t("creating") : t("taskCreate")))))
+        h("div", { className: "jw-muted jw-small" }, t("newWorkspaceAfter")))
     }
 
     /**
-     * 右栏：任务列表（窄栏里一块一个任务）。
+     * 当前工作区的资料条：功能要的东西都从这儿来。
      *
-     * 一个任务 = 一份账 + 在这份账上跑过的功能。切任务是**换一份账**，不是换视图，
+     * 和功能用同一块板（`.jw-grid`，同宽同高）：资料格和功能卡左右对得齐，
+     * 一眼看得出「这条流水喂给哪个功能」。加资料的入口收成标题右边一颗小按钮，
+     * 不再单独占一格——资料最多三份，那一格大半时间是空的。
+     */
+    function DatasetPanel({ api, t, task, kinds, busy, onAdd, onAddAi, onResumeAi,
+                            onEditConfig, onError, pendingBatches, configLocked }) {
+      const datasets = task?.datasets || []
+      const labelOf = (id) => (kinds || []).find((item) => item.id === id)?.label || id
+      const [pending, setPending] = useState(() => (
+        Array.isArray(pendingBatches) ? pendingBatches : []))
+      const pendingSeq = useRef(0)
+      useEffect(() => {
+        if (Array.isArray(pendingBatches)) return undefined
+        const taskId = task?.id || ""
+        if (!taskId) { setPending([]); return undefined }
+        const seq = ++pendingSeq.current
+        ;(async () => {
+          try {
+            const data = await api.get("/intake/pending", { task: taskId })
+            if (seq === pendingSeq.current) {
+              setPending(Array.isArray(data.pending) ? data.pending : [])
+            }
+          } catch {
+            if (seq === pendingSeq.current) setPending([])
+          }
+        })()
+        return undefined
+      }, [api, pendingBatches, task?.id, task?.config_rev, task?.modified_at])
+      const discardPending = useCallback(async (batch) => {
+        if (!task?.id || !batch) return
+        try {
+          await api.post("/intake/cancel", { task: task.id, batch })
+          setPending((list) => list.filter((item) => item.batch !== batch))
+        } catch (error) {
+          // 丢弃失败时把批次留在列表里，避免假装删掉了
+          onError?.(error.message)
+        }
+      }, [api, onError, task?.id])
+      // 每类资料只能有一份：全都加过了就不再摆「加资料」——点进去是个所有类型
+      // 都禁用的页面，等于让人对着一扇打不开的门站一会儿
+      const allTaken = (kinds || []).length > 0
+        && (kinds || []).every((item) => datasets.some((one) => one.kind === item.id))
+
+      // 一行说完「多大、字段配没配全、几份文件」：文件名只留在悬停里，
+      // 一格里塞四行就成了一张空卡片
+      const tile = (item) => {
+        const files = (item.files || []).map((file) => file.filename)
+        const fields = Object.keys(item.mapping || {}).length
+        const rows = Number(item.combo?.rows || 0)
+        const meta = [
+          rows ? `${fmtNumber(rows)} ${t("rows")}` : "",
+          fields ? `${fields} ${t("fieldsShort")}` : t("fieldsAutoShort"),
+          files.length > 1 ? fill(t("filesCount"), { n: files.length }) : "",
+        ].filter(Boolean).join(" · ")
+        return h("div", {
+          key: item.kind,
+          className: `jw-datatile kind-${item.kind}`,
+          title: [labelOf(item.kind), meta, files.join(" · ")].filter(Boolean).join("\n"),
+        },
+        h("span", { className: "jw-tile-icon", "aria-hidden": "true" },
+          h(Icon, { name: KIND_ICON[item.kind] || "table", size: 16 })),
+        h("span", { className: "jw-tile-body" },
+          h("span", { className: "jw-tile-title" }, labelOf(item.kind)),
+          h("span", { className: "jw-datatile-meta" }, meta)),
+        h("button", {
+          className: "jw-btn jw-btn-ghost jw-datatile-edit",
+          disabled: !!busy || !!configLocked,
+          title: configLocked ? t("configLocked") : t("editConfig"),
+          "aria-label": configLocked ? t("configLocked") : t("editConfig"),
+          onClick: (event) => {
+            event.stopPropagation()
+            onEditConfig?.(item.kind)
+          },
+        }, h(Icon, { name: "edit", size: 13 })))
+      }
+
+      return h("section", { className: "jw-board" },
+        h("div", { className: "jw-board-head" },
+          h("div", { className: "jw-section" }, t("datasetTitle"),
+            datasets.length > 0 && h("span", { className: "jw-board-count" },
+              fill(t("datasetCount"), { n: datasets.length }))),
+          // 空工作区不摆这颗按钮：下面那条空态里的大按钮才是这一步该点的东西
+          task && datasets.length > 0 && !allTaken && h(React.Fragment, null,
+            h("button", {
+              className: "jw-btn jw-btn-tiny jw-board-add", disabled: !!busy,
+              onClick: () => onAdd(),
+            }, h(Icon, { name: "upload", size: 13 }), t("uploadData")),
+            h("button", {
+              className: "jw-btn jw-btn-tiny jw-board-add", disabled: !!busy,
+              onClick: () => onAddAi?.(),
+            }, h(Icon, { name: "sparkle", size: 13 }), t("uploadAi")))),
+
+        h(IntakePendingBanner, {
+          t, items: pending, busy,
+          onResume: (batch) => onResumeAi?.(batch),
+          onDiscard: discardPending,
+        }),
+
+        !task
+          ? h("div", { className: "jw-board-empty" }, t("datasetNoTaskHint"))
+          : datasets.length === 0
+            // 空工作区：这一页唯一该做的事就是加第一份资料，按钮要给足分量
+            ? h("div", { className: "jw-dataempty" },
+              h(Icon, { name: "sheet", size: 26, className: "jw-empty-art" }),
+              h("div", { className: "jw-dataempty-text" },
+                h("div", { className: "jw-dataempty-title" }, t("datasetEmpty")),
+                h("div", { className: "jw-dataempty-hint" }, t("datasetEmptyHint"))),
+              h("button", {
+                className: "jw-btn jw-btn-primary", disabled: !!busy, onClick: () => onAdd(),
+              }, h(Icon, { name: "upload", size: 14 }), t("addFirstDataset")),
+              h("button", {
+                className: "jw-btn", disabled: !!busy, onClick: () => onAddAi?.(),
+              }, h(Icon, { name: "sparkle", size: 14 }), t("uploadAi")))
+            : h("div", { className: "jw-grid" }, datasets.map(tile)),
+
+        // 说明是注解，不是内容：一行小字垫在格子底下，不占格子
+        task && datasets.length > 0
+          && h("div", { className: "jw-board-note" }, t("datasetHint")))
+    }
+
+    /**
+     * 右栏：工作区列表（窄栏里一块一个工作区）。
+     *
+     * 一个工作区 = 一批资料 + 在它上面跑过的功能。切工作区是**换一批资料**，不是换视图，
      * 所以每块先讲账（文件名、多少行、组合算没算），再把四个功能摆成可点的 chip——
      * 从任务直接跳进那个功能，不用先"选中"再回主区点一次。
      *
      * 删除要点两下：会连同账和运行记录一起收走，页面上找不回来。
      */
-    function TaskRail({ api, t, tasks, features, trash, activeId, onChanged, onUse, onOpenFeature, onNew, onCollapse, onError }) {
+    function TaskRail({ api, t, tasks, features, kinds, trash, activeId, onChanged, onUse, onOpenFeature, onNew, onCollapse, onError }) {
       const [confirmId, setConfirmId] = useState("")
       const [trashSure, setTrashSure] = useState(false)
       const [purged, setPurged] = useState("")
       const doomed = tasks.find((item) => item.id === confirmId) || null
-
-      const prepare = useCallback(async (id) => {
-        try {
-          await api.post("/tasks/prepare", { id })
-          await onChanged(id)
-        } catch (error) {
-          onError(error.message)
-        }
-      }, [api, onChanged, onError])
 
       const remove = useCallback(async (id) => {
         try {
@@ -2322,9 +5039,13 @@ window.__ModuleLoader__.load({
         ? `${task.combo.l1_patterns} 种一级组合 · ${task.combo.l1l2_patterns} 种明细组合`
         : (task.combo?.error ? `${t("combo")}：${task.combo.error}` : t("comboNone")))
 
+      /** run chip 的图标：状态不靠颜色独扛，色弱也分得清。 */
+      const RUN_ICON = { done: "check", failed: "x", await: "bang", stale: "rotate-ccw" }
+
       /** 运行状态 → chip 的语气（只影响颜色，不影响文字）。 */
-      const toneOf = (run) => {
+      const toneOf = (owner, run) => {
         if (!run) return ""
+        if (run.status === "done" && runIsStale(owner, run)) return " stale"
         if (run.status === "done") return " done"
         if (run.status === "failed") return " failed"
         if (run.status === "awaiting_review") return " await"
@@ -2344,10 +5065,11 @@ window.__ModuleLoader__.load({
             onClick: () => onCollapse?.(),
             title: t("collapse"),
             "aria-label": t("collapse"),
-          }, "»"),
+          }, h(Icon, { name: "chevron-right", size: 15 })),
           h("button", {
             className: "jw-btn jw-btn-ghost jw-btn-tiny", onClick: onNew, title: t("taskNew"),
-          }, "＋")),
+            "aria-label": t("taskNew"),
+          }, h(Icon, { name: "plus", size: 15 }))),
 
         doomed && h("div", { className: "jw-banner err" },
           fill(t("taskDeleteNote"), {
@@ -2357,6 +5079,7 @@ window.__ModuleLoader__.load({
 
         tasks.length === 0
           ? h("div", { className: "jw-empty" },
+            h(Icon, { name: "sheet", size: 34, className: "jw-empty-art" }),
             h("div", null, t("taskNoneHint")),
             h("button", { className: "jw-btn jw-btn-primary jw-btn-tiny", onClick: onNew },
               t("newJob")))
@@ -2375,13 +5098,6 @@ window.__ModuleLoader__.load({
               h("span", { className: "jw-taskrow-name" }, task.name),
               task.id === activeId && h("span", { className: "jw-chip current" }, t("inUse")),
               h("span", { className: "jw-spacer" }),
-              // 低频操作收成一个小符号，把横向空间让给任务名；文案留在提示里
-              h("button", {
-                className: "jw-btn jw-btn-ghost jw-btn-tiny jw-btn-icon",
-                title: `${t("comboRun")} · ${t("combo")}`,
-                "aria-label": t("comboRun"),
-                onClick: stop(() => prepare(task.id)),
-              }, "↻"),
               confirmId === task.id
                 ? h(React.Fragment, null,
                   h("button", {
@@ -2393,27 +5109,30 @@ window.__ModuleLoader__.load({
                     onClick: stop(() => setConfirmId("")),
                   }, t("cancel")))
                 : h("button", {
-                  className: "jw-btn jw-btn-ghost jw-btn-tiny jw-btn-danger",
+                  className: "jw-btn jw-btn-ghost jw-btn-tiny jw-btn-danger jw-btn-icon",
+                  title: t("delete"),
+                  "aria-label": t("delete"),
                   onClick: stop(() => setConfirmId(task.id)),
-                }, t("delete"))),
+                }, h(Icon, { name: "trash", size: 14 }))),
 
             // 一行装完：文件名 + 行数；组合数与字段数退到悬停里，不再各占一行
             h("div", {
               className: "jw-taskrow-meta",
-              title: `${taskLine(t, task)} · ${comboLine(task)}`,
-            }, `${task.filename}${rowsOf(task)
-              ? ` · ${fmtNumber(rowsOf(task))} ${t("rows")}` : ""}`),
+              title: `${taskLine(t, task, kinds)} · ${comboLine(task)}`,
+            }, taskLine(t, task, kinds)),
 
             runFeatures.length > 0 && h("div", { className: "jw-runs" },
               runFeatures.map((feature) => {
                 const run = task.runs[feature.id]
                 // 名字留全，状态退成一颗颜色点：完整状态在悬停里
+                const tone = toneOf(task, run)
+                const stale = run.status === "done" && runIsStale(task, run)
                 return h("button", {
                   key: feature.id,
-                  className: `jw-runchip${toneOf(run)}`,
-                  title: `${feature.name}：${statusWord(t, run.status)}`,
+                  className: `jw-runchip${tone}`,
+                  title: `${feature.name}：${stale ? t("runStale") : statusWord(t, run.status)}`,
                   onClick: stop(() => onOpenFeature(task.id, feature.id)),
-                }, feature.name)
+                }, h(Icon, { name: RUN_ICON[tone.trim()] || "circle", size: 12 }), feature.name)
               })))
           })),
 
@@ -2443,9 +5162,9 @@ window.__ModuleLoader__.load({
      * 抽成纯函数是因为功能框、"跑一个功能"面板、功能页的横幅要说同一句话——
      * 三处各写一遍，迟早出现"框里说能跑、面板说不能"。
      */
-    function featureState(t, feature, { env, task, features }) {
-      // 占位功能（成本计算）：卡片留在层里，但不给"能点"的错觉。建任务那边用
-      // 同一个判据（`available`）挡住，两处口径一致。
+    function featureState(t, feature, { env, task, features, kinds }) {
+      // 占位功能（成本计算）：卡片留在列表里，但不给"能点"的错觉。建工作区那边
+      // 用同一个判据（`available`）挡住，两处口径一致。
       if (feature.available === false) {
         return {
           chip: t('soon'), chipOn: false, disabled: true, startDisabled: true,
@@ -2462,8 +5181,26 @@ window.__ModuleLoader__.load({
       if (!task) {
         return { chip: t('cardNoTask'), chipOn: false, disabled: true, startDisabled: true, note: t('cardNoTaskHint'), tone: 'warn' }
       }
+      // 资料齐不齐：功能的 needs 是它自己声明的，工作区里有没有这类资料是事实。
+      // 缺了就置灰并说清缺哪一类——藏起来等于这个功能不存在，让人点进去再报错
+      // 又太晚（跑到 read 才发现没有流水）。
+      const haveKinds = new Set(task.kinds || (task.datasets || []).map((item) => item.kind))
+      const labelOf = (id) => (kinds || []).find((item) => item.id === id)?.label || id
+      const missingKinds = (feature.needs || []).filter((kind) => !haveKinds.has(kind))
+      if (missingKinds.length) {
+        const names = missingKinds.map(labelOf).join('、')
+        return {
+          chip: t('cardNeedKind'), chipOn: false, disabled: true, startDisabled: true,
+          note: fill(t('cardNeedKindHint'), { name: names }),
+          tone: 'warn', missingKinds,
+        }
+      }
       const runs = task.runs || {}
-      const missing = (FEATURE_DEPS[feature.id] || []).filter((dep) => runs[dep]?.status !== 'done')
+      // 硬依赖（`upstream_required`）没跑完就不能开始；软依赖（`upstream_optional`）
+      // 只是"有就接"，不挡路——清洗没有对方科目也能自己跑。
+      // 旧配置跑完的结果视为过期：不算满足上游，得按新配置重跑
+      const missing = (feature.upstream_required || [])
+        .filter((dep) => runs[dep]?.status !== 'done' || runIsStale(task, runs[dep]))
       if (missing.length) {
         const names = missing.map((dep) => (features || []).find((item) => item.id === dep)?.name || dep)
         return {
@@ -2473,6 +5210,12 @@ window.__ModuleLoader__.load({
       }
       const run = runs[feature.id]
       if (!run) return { chip: t('cardReady'), chipOn: false, disabled: false, startDisabled: false, note: '', tone: '' }
+      if (run.status === 'done' && runIsStale(task, run)) {
+        return {
+          chip: t('runStale'), chipOn: false, disabled: false, startDisabled: false,
+          note: t('runStaleHint'), tone: 'warn', stale: true,
+        }
+      }
       // 没跑完（刚建 / 在跑 / 等复核）就不要再点第二个：后端的会挡，但让按钮先说话。
       // 注意只挡「开始处理」，不挡点开这个功能——等复核时正是要进去看。
       const active = run.status === 'created' || run.status === 'running'
@@ -2496,11 +5239,20 @@ window.__ModuleLoader__.load({
     /** 行数不在任务文件顶层，在配置时算好的组合摘要里。 */
     const rowsOf = (task) => Number(task?.combo?.rows || 0) || 0
 
-    /** 任务的一行摘要：多少行账、字段配了几个（没配就是读表时自动认列）。 */
-    function taskLine(t, task) {
-      const fields = Object.keys(task?.mapping || {}).length
+    /** 工作区的一行摘要：有哪些资料、多少行、字段配了几个。 */
+    function taskLine(t, task, kinds) {
+      const datasets = task?.datasets || []
+      if (!datasets.length) return t('datasetEmptyShort')
+      const labelOf = (id) => (kinds || []).find((item) => item.id === id)?.label || id
+      // 一份资料一个文件时直接显示文件名：这一栏第一眼要回答"这是哪本账"
+      const names = datasets.length === 1 && (datasets[0].files || []).length === 1
+        ? datasets[0].files[0].filename
+        : datasets.map((item) => labelOf(item.kind)).join(' + ')
+      const rows = datasets.reduce((sum, item) => sum + Number(item.combo?.rows || 0), 0)
+      const fields = datasets.reduce((sum, item) => sum + Object.keys(item.mapping || {}).length, 0)
       return [
-        rowsOf(task) ? `${fmtNumber(rowsOf(task))} ${t('rows')}` : '',
+        names,
+        rows ? `${fmtNumber(rows)} ${t('rows')}` : '',
         fields ? `${fields} 个字段已配置` : t('fieldsAuto'),
       ].filter(Boolean).join(' · ')
     }
@@ -2517,9 +5269,11 @@ window.__ModuleLoader__.load({
       const api = useMemo(() => makeApi(() => sessionId), [sessionId])
 
       const [features, setFeatures] = useState([])
-      // 功能层（域）：纯数据，决定分组顺序，也决定"新建任务"时上传什么
-      const [domains, setDomains] = useState([])
-      const [createDomain, setCreateDomain] = useState('')
+      // 资料类型：纯数据（不拉 torch），决定上传什么、配哪些字段、门槛是什么
+      const [kinds, setKinds] = useState([])
+      // 给已有工作区加资料：记下是哪个工作区
+      const [addTo, setAddTo] = useState('')
+      const [aiPick, setAiPick] = useState('')
       const [jobs, setJobs] = useState([])
       const [tasks, setTasks] = useState([])
       // 旧版本删任务留下的 .trash：页面只报个数、给一次清空，不当回收站用
@@ -2528,6 +5282,8 @@ window.__ModuleLoader__.load({
       const [env, setEnv] = useState(null)
       const [repo, setRepo] = useState('')
       const [view, setView] = useState('home')
+      // 功能页看功能线上的哪个功能：/job 带上它，Run 里的多个功能各看各的阶段/结果
+      const jobFeature = view.startsWith('feature:') ? view.slice(8) : ''
       // 右栏宽度：拖一下就能给功能区让出空间，宽度记在本地
       const [sideW, setSideW] = useState(readSideWidth)
       // 右栏也可以整个收掉：账跑完、只想点功能的时候，把宽度全让给主区
@@ -2575,7 +5331,8 @@ window.__ModuleLoader__.load({
         try {
           const data = await api.get('/features')
           setFeatures(data.features || [])
-          setDomains(data.domains || [])
+          setKinds(data.kinds || [])
+          if (!(data.kinds || []).length) setError(t('kindsMissing'))
         } catch (caught) {
           setError(caught.message)
         }
@@ -2667,7 +5424,7 @@ window.__ModuleLoader__.load({
         const tick = async () => {
           if (stopped) return
           try {
-            const data = await api.get('/job', { id: jobId })
+            const data = await api.get('/job', { id: jobId, feature: jobFeature })
             if (stopped) return
             misses = 0
             setJob(data.job)
@@ -2693,7 +5450,7 @@ window.__ModuleLoader__.load({
           stopped = true
           if (timer.current) window.clearTimeout(timer.current)
         }
-      }, [api, jobId, epoch])
+      }, [api, jobId, epoch, jobFeature])
 
       // 拖完才落盘（拖动过程中写 localStorage 会卡手）
       useEffect(() => {
@@ -2858,8 +5615,8 @@ window.__ModuleLoader__.load({
         }))
       }, [features, job])
 
-      // ── 功能卡片的状态（和「新建任务」面板共用 featureState）──
-      const cardState = (feature) => featureState(t, feature, { env, task, features })
+      // ── 功能卡片的状态（和「新建工作区」面板共用 featureState）──
+      const cardState = (feature) => featureState(t, feature, { env, task, features, kinds })
 
       const currentFeature = view.startsWith('feature:')
         ? features.find((item) => item.id === view.slice(8)) || null
@@ -2876,7 +5633,9 @@ window.__ModuleLoader__.load({
         // 已有运行就直接打开最近那个：只认这个任务的，别把别的任务的运行翻出来
         const run = which?.runs?.[id]
         const latest = run?.job_id
-          || (which ? jobs.find((item) => item.feature === id && item.task === which.id)?.job_id : '')
+          || (which ? jobs.find((item) => item.task === which.id
+            && (item.feature === id
+              || (Array.isArray(item.features) && item.features.some((f) => f.id === id))))?.job_id : '')
           || ''
         if (latest) setJobId(latest)
       }
@@ -2885,114 +5644,133 @@ window.__ModuleLoader__.load({
         openFeature(featureId, viewTasks.find((item) => item.id === ownerId) || null)
       }
 
-      /** 建任务：先选一层（层决定上传什么），再配字段。 */
-      const openCreate = (domain = '') => {
-        setCreateDomain(String(domain || ''))
+      /** 新建工作区：先起个名字，建好之后再往里加资料。 */
+      const openCreate = () => {
+        setAddTo('')
+        setAiPick('')
         setView('new')
         setJobId('')
         setJob(null)
         setReview(null)
       }
 
+      /** 给某个工作区加资料（上传后再按组选类型）。 */
+      const openAdd = (owner = '') => {
+        setAddTo(String(owner || ''))
+        setAiPick('')
+        setView('add')
+        setJobId('')
+        setJob(null)
+        setReview(null)
+      }
+
+      /** 给某个工作区走 AI 上传（整批上传 → AI 出方案 → 人确认）。 */
+      const openAi = (owner = '', batch = '') => {
+        setAddTo(String(owner || ''))
+        setAiPick(String(batch || ''))
+        setView('ai')
+        setJobId('')
+        setJob(null)
+        setReview(null)
+      }
+
+      /** 改某个工作区已加入资料的字段配置。 */
+      const openConfig = (owner = '') => {
+        setAddTo(String(owner || ''))
+        setAiPick('')
+        setView('config')
+        setJobId('')
+        setJob(null)
+        setReview(null)
+      }
+
       const head = h('div', { className: 'jw-head' },
-        h('h2', { className: 'jw-title' }, t('title')),
-        repo && h('span', { className: 'jw-muted jw-small' }, repo),
+        h('div', { className: 'jw-head-brand' },
+          h('span', { className: 'jw-mark', 'aria-hidden': 'true' }, h(Icon, { name: 'table', size: 15 })),
+          h('h2', { className: 'jw-title' }, t('title')),
+          repo && h('span', { className: 'jw-path', title: repo }, repo)),
         h('span', { className: 'jw-spacer' }),
         // 当前任务放页头：所有功能都在这份账上跑，随时能看清现在是谁、也能直接切
-        tasks.length > 0 && h('select', {
-          className: 'jw-select',
-          value: task?.id || '',
-          title: t('taskCurrent'),
-          onChange: (event) => setTaskId(event.target.value),
-        }, tasks.map((item) => h('option', { key: item.id, value: item.id }, item.name))),
+        tasks.length > 0 && h('div', { className: 'jw-switcher' },
+          h(Icon, { name: 'file', size: 14 }),
+          h('select', {
+            className: 'jw-select jw-switcher-select',
+            value: task?.id || '',
+            title: t('taskCurrent'),
+            onChange: (event) => setTaskId(event.target.value),
+          }, tasks.map((item) => h('option', { key: item.id, value: item.id }, item.name))),
+          h(Icon, { name: 'chevron-down', size: 13, className: 'jw-switcher-caret' })),
         // 没有全局「开始处理」：开始是功能自己的事，进到哪个功能就只跑哪个
         h('button', {
-          className: 'jw-btn',
+          className: 'jw-btn jw-btn-primary',
           onClick: () => openCreate(),
-        }, t('newJob')),
+        }, h(Icon, { name: 'plus', size: 15 }), t('newJob')),
         h('button', {
-          className: 'jw-btn jw-btn-ghost',
+          className: 'jw-btn jw-btn-ghost jw-btn-icon',
+          title: t('refresh'),
+          'aria-label': t('refresh'),
           onClick: () => { loadJobs(); loadTasks(); loadEnv(true) },
-        }, t('refresh')),
-        // 常驻开关：右栏收起后就靠它把任务列表叫回来
+        }, h(Icon, { name: 'refresh', size: 15 })),
+        // 常驻开关：右栏收起后就靠它把工作区列表叫回来
         h('button', {
           className: `jw-btn jw-btn-ghost jw-side-toggle${sideCollapsed ? ' on' : ''}`,
           title: sideCollapsed ? t('taskTab') : t('collapse'),
           'aria-expanded': sideCollapsed ? 'false' : 'true',
           onClick: () => setSideCollapsed((value) => !value),
         },
-        h('span', { className: 'jw-toggle-icon', 'aria-hidden': 'true' },
-          sideCollapsed ? '»' : '«'),
+        h(Icon, { name: 'panel-right', size: 15 }),
         h('span', null, t('taskTab')),
         tasks.length > 0 && h('span', { className: 'jw-count' }, String(tasks.length))))
 
       const body = []
-      body.push(booting && !error && h('div', { className: 'jw-banner' }, t('connecting')))
-      body.push(error && h('div', { className: 'jw-banner err' }, error))
-      body.push(notice && !error && h('div', { className: 'jw-banner ok' }, notice))
+      // 连接中不摆一行字：摆三块正在读的形状，文案留给读屏
+      body.push(booting && !error && h('div', { className: 'jw-skeleton', 'aria-label': t('connecting') },
+        h('span', { className: 'jw-skeleton-line' }),
+        h('span', { className: 'jw-skeleton-line' }),
+        h('span', { className: 'jw-skeleton-line' })))
+      body.push(error && h('div', { className: 'jw-banner err' },
+        h(Icon, { name: 'alert', size: 15 }), h('span', null, error)))
+      body.push(notice && !error && h('div', { className: 'jw-banner ok' },
+        h(Icon, { name: 'check', size: 15 }), h('span', null, notice)))
 
       if (view === 'home') {
-        // 主区 = 环境 + 功能。右栏全是任务：切任务是换一份账，跟功能不是一回事。
+        // 主区 = 环境 + 资料 + 功能。右栏全是工作区：切工作区是换一批资料，
+        // 跟功能不是一回事。资料卡放在功能上面：先有资料，功能才谈得上跑。
         body.push(h(EnvCard, { t, env, onOpen: () => setView('env') }))
-        // 有域的时候层标题自己就是分区标题；再叠一行"功能"会多出一条分隔线
-        !domains.length && body.push(
-          h('div', { className: 'jw-section', style: { margin: '4px 0 0' } }, t('sectionFeature')))
-
-        const tile = (feature) => h(FeatureTile, {
-          key: feature.id,
-          feature,
-          state: cardState(feature),
-          active: false,
-          onOpen: () => openFeature(feature.id),
-        })
-
-        // 按层分组：层的顺序和成员都来自后端的域契约（`journal_io/contracts.py`）。
-        // 前端不维护第二份清单——否则加功能要改两处，迟早对不上。
-        const seen = new Set()
-        const groups = (domains.length ? domains : [{ id: '', name: t('sectionFeature'), features: [] }])
-          .map((item) => {
-            const items = features.filter((feature) => feature.domain === item.id
-              || (!!item.features?.includes(feature.id)))
-            items.forEach((feature) => seen.add(feature.id))
-            return { domain: item, items }
-          })
-        const orphan = features.filter((feature) => !seen.has(feature.id))
-        if (orphan.length) groups.push({ domain: { id: '', name: t('sectionFeature'), solo: true }, items: orphan })
-
-        groups.filter((group) => group.items.length).forEach((group) => {
-          body.push(h('section', {
-            className: `jw-domain${group.domain.solo ? ' solo' : ''}`,
-            key: group.domain.id || 'other',
-          },
-          h('div', { className: 'jw-domain-head' },
-            h('span', { className: 'jw-domain-name' }, group.domain.name),
-            h('span', { className: 'jw-domain-count' },
-              fill(t('domainCount'), { n: group.items.length })),
-            group.domain.description
-              && h('span', { className: 'jw-domain-desc' }, group.domain.description),
-            h('span', { className: 'jw-spacer' }),
-            // 层内直接新建：上传标的就是这一层的数据，不用再选一次
-            h('button', {
-              className: 'jw-btn jw-btn-ghost jw-btn-tiny',
-              onClick: () => openCreate(group.domain.id || ''),
-            }, t('newJobShort'))),
-          h('div', { className: 'jw-grid' }, group.items.map(tile))))
-        })
+        body.push(h(DatasetPanel, {
+          api, t, task, kinds, busy, onError: setError,
+          configLocked: hasActiveRun(task, jobs),
+          onAdd: () => (task ? openAdd(task.id) : openCreate()),
+          onAddAi: () => (task ? openAi(task.id) : openCreate()),
+          onResumeAi: (batch) => (task ? openAi(task.id, batch) : openCreate()),
+          onEditConfig: () => openConfig(task?.id || ''),
+        }))
+        // 和资料同一块板：两行格子同宽，资料在上、功能在下，一眼对得上
+        body.push(h('section', { className: 'jw-board' },
+          h('div', { className: 'jw-board-head' },
+            h('div', { className: 'jw-section' }, t('sectionFeature'))),
+          // 一组卡片，顺序就是功能声明的顺序（对方科目 → 清洗 → 现金流 / 分录测试
+          // → 合并 → 核对）。工作区可以同时装账和流水，所以不再按"层"分区；
+          // 缺资料的卡片自己会说缺哪一类，并给一个加资料的入口。
+          h('div', { className: 'jw-grid' },
+            features.map((feature) => h(FeatureTile, {
+              key: feature.id,
+              feature,
+              state: cardState(feature),
+              active: false,
+              onOpen: () => openFeature(feature.id),
+            })))))
       }
 
       if (view === 'new') {
-        body.push(h(Detail, {
-          title: t('taskNew'),
-          hint: task ? task.name : '',
-          t,
-          onBack: () => { setView('home'); setJobId(''); setJob(null); setReview(null) },
-        },
-        h(TaskCreate, {
+        body.push(h(WorkspaceCreate, {
           api, t, busy, setBusy,
-          domains, features,
-          initialDomain: createDomain,
           onError: setError,
-          // 先用回包里的任务顶上，再拉一次清单：拉清单失败时它也已经在了
+          onCancel: () => {
+            setView('home')
+            setAiPick('')
+            setJobId(''); setJob(null); setReview(null)
+          },
           onCreated: async (created) => {
             if (created?.id) {
               setTasks((list) => [created, ...list.filter((item) => item.id !== created.id)])
@@ -3001,19 +5779,146 @@ window.__ModuleLoader__.load({
             await loadTasks(created?.id)
             setView('home')
           },
-        })))
+        }))
       }
 
-      /** 在这个功能里开工：只用当前任务的账跑这一个功能，不给人「还能选别的」的错觉。 */
+      if (view === 'add') {
+        const owner = tasks.find((item) => item.id === addTo) || null
+        if (!owner) {
+          // 工作区被删了/切走了：给个出口，别对着一片空白配字段。
+          // （不能在渲染里 setView：那是渲染期改状态，React 会警告并可能死循环）
+          body.push(h('div', { className: 'jw-card' },
+            h('header', null, h('h3', null, t('taskGone'))),
+            h('div', { className: 'jw-actions' },
+              h('button', {
+                className: 'jw-btn jw-btn-primary',
+                onClick: () => { setView('home'); setAddTo(''); setAiPick('') },
+              }, t('back')))))
+        } else {
+          body.push(h(DatasetAdd, {
+            api, t, busy, setBusy,
+            kinds, features, task: owner,
+            onCancel: () => { setView('home'); setAddTo(''); setAiPick('') },
+            onError: setError,
+            onCreated: async (created) => {
+              if (created?.id) {
+                setTasks((list) => [created, ...list.filter((item) => item.id !== created.id)])
+                setTaskId(created.id)
+              }
+              await loadTasks(created?.id)
+              setView('home')
+              setAddTo('')
+              setAiPick('')
+            },
+          }))
+        }
+      }
+
+      if (view === 'ai') {
+        const owner = tasks.find((item) => item.id === addTo) || null
+        if (!owner) {
+          body.push(h('div', { className: 'jw-card' },
+            h('header', null, h('h3', null, t('taskGone'))),
+            h('div', { className: 'jw-actions' },
+              h('button', {
+                className: 'jw-btn jw-btn-primary',
+                onClick: () => { setView('home'); setAddTo(''); setAiPick('') },
+              }, t('back')))))
+        } else {
+          body.push(h(DatasetAdd, {
+            ai: true,
+            preset: aiPick ? { aiBatch: aiPick } : undefined,
+            api, t, busy, setBusy,
+            kinds, features, task: owner,
+            onCancel: () => { setView('home'); setAddTo(''); setAiPick('') },
+            onError: setError,
+            onCreated: async (created) => {
+              if (created?.id) {
+                setTasks((list) => [created, ...list.filter((item) => item.id !== created.id)])
+                setTaskId(created.id)
+              }
+              await loadTasks(created?.id)
+              setView('home')
+              setAddTo('')
+              setAiPick('')
+            },
+          }))
+        }
+      }
+
+      if (view === 'config') {
+        const owner = tasks.find((item) => item.id === addTo) || null
+        if (!owner) {
+          body.push(h('div', { className: 'jw-card' },
+            h('header', null, h('h3', null, t('taskGone'))),
+            h('div', { className: 'jw-actions' },
+              h('button', {
+                className: 'jw-btn jw-btn-primary',
+                onClick: () => { setView('home'); setAddTo(''); setAiPick('') },
+              }, t('back')))))
+        } else {
+          body.push(h(ConfigEdit, {
+            api, t, kinds, busy, setBusy, task: owner,
+            onCancel: () => { setView('home'); setAddTo(''); setAiPick('') },
+            onError: setError,
+            onSaved: async (updated) => {
+              if (updated?.id) {
+                setTasks((list) => [updated, ...list.filter((item) => item.id !== updated.id)])
+                setTaskId(updated.id)
+              }
+              await loadTasks(updated?.id)
+              await loadJobs()
+              setNotice(t('configSaved'))
+              setError('')
+              setView('home')
+              setAddTo('')
+              setAiPick('')
+            },
+          }))
+        }
+      }
+
+      /** 在这个功能里开工：用**当前工作区**的资料跑这一个功能。 */
       const startFeature = async (featureId) => {
         if (!task) return
         setBusy(true)
         setError('')
         try {
+          // 资料清单 → 输入：kind 就是 jobflow 的角色，一份资料可以有多个文件
+          // （12 个月的流水）。后端只管拼 `--input 角色=路径`。
+          // 只传这个功能真正需要的资料：bank_merge 只要流水，别把账也塞进去
+          // （那会让它的输入哈希受账本变化影响，也白复制一份）。
+          const feature = (features || []).find((item) => item.id === featureId)
+          const needed = new Set(feature?.needs || [])
+          const inputs = []
+          const mappings = {}
+          const bankGroups = []
+          let bankGroupsReady = true
+          for (const dataset of task.datasets || []) {
+            if (needed.size && !needed.has(dataset.kind)) continue
+            for (const file of dataset.files || []) {
+              inputs.push({ role: dataset.kind, file: file.file, options: file.options })
+            }
+            if (dataset.mapping && Object.keys(dataset.mapping).length) {
+              mappings[dataset.kind] = dataset.mapping
+            }
+            if (dataset.kind === 'bank') {
+              // 新路径：整组读法（组映射 + 每张表）。老工作区的组没有组映射，
+              // 就别硬塞，退回 options → bank-options 的兼容路。
+              for (const group of dataset.groups || []) {
+                if (!group.mapping || !Object.keys(group.mapping).length) {
+                  bankGroupsReady = false
+                }
+                bankGroups.push(group)
+              }
+            }
+          }
           const data = await api.post('/start', {
             feature: featureId,
-            file: task.file,
-            mapping: task.mapping || {},
+            inputs,
+            mapping: mappings.ledger || {},
+            bank_mapping: mappings.bank || {},
+            bank_groups: bankGroupsReady ? bankGroups : [],
             task: task.id,
           })
           setJobId(data.job_id)
@@ -3037,7 +5942,10 @@ window.__ModuleLoader__.load({
         // 只列**这个任务**在这份账上跑出来的运行：全局列表里混着别的任务和
         // 命令行留下的一堆运行，看起来就像"任务删了东西还在"
         const tabJobs = task
-          ? jobs.filter((item) => item.feature === currentFeature.id && item.task === task.id)
+          ? jobs.filter((item) => item.task === task.id
+            && (item.feature === currentFeature.id
+              || (Array.isArray(item.features)
+                && item.features.some((f) => f.id === currentFeature.id))))
           : []
         // 这个功能会接谁的结果：功能自己声明（`accepts_upstream`），那份跑完了就接
         const up = (currentFeature.accepts_upstream || [])
@@ -3046,7 +5954,8 @@ window.__ModuleLoader__.load({
             name: (features.find((item) => item.id === id) || {}).name || id,
             run: task?.runs?.[id],
           }))
-          .find((item) => item.run?.status === 'done') || null
+          .find((item) => item.run?.status === 'done' && !runIsStale(task, item.run)) || null
+        const jobStale = !!job && job.status === 'done' && runIsStale(task, job)
         body.push(h(Detail, {
           title: currentFeature.name,
           hint: currentFeature.description,
@@ -3062,7 +5971,8 @@ window.__ModuleLoader__.load({
                 onChange: (event) => { setError(''); setNotice(''); setJobId(event.target.value) },
               },
               tabJobs.map((item) => h('option', { key: item.job_id, value: item.job_id },
-                `${statusWord(t, item.status)} · ${String(item.created_at || '').slice(5, 16)} · ${item.job_id.slice(-6)}`))))
+                `${statusWord(t, item.status)} · ${String(item.created_at || '').slice(5, 16)} · ${item.job_id.slice(-6)}`
+                + `${item.status === 'done' && runIsStale(task, item) ? ` · ${t('oldConfig')}` : ''}`))))
             : h('span', { className: 'jw-muted jw-small' }, t('noRuns')),
           h('span', { className: 'jw-spacer' }),
           // 在跑就给一个停的出口。以前只能关页面，进程还在吃 GPU。
@@ -3070,17 +5980,31 @@ window.__ModuleLoader__.load({
             className: 'jw-btn jw-btn-ghost jw-btn-danger',
             disabled: !!busy,
             onClick: stop,
-          }, busy ? t('stopping') : t('stop')),
+          }, h(Icon, { name: 'stop', size: 13 }), busy ? t('stopping') : t('stop')),
           h('button', {
             className: 'jw-btn jw-btn-primary',
             disabled: state.disabled || state.startDisabled || !!busy,
             onClick: () => startFeature(currentFeature.id),
-          }, busy ? t('starting') : t('startRun'))),
+          }, h(Icon, { name: 'play', size: 13 }), busy ? t('starting') : t('startRun')),
+          // 跨层功能：这一页能做的不止"知道为什么不能跑"，直接把该建的任务开了
+          // 缺资料：直接带到加资料页（不用回首页再猜该加什么）
+          (state.missingKinds || []).length > 0 && h('button', {
+            // 缺资料时「开始处理」是死的，这个按钮是这一页唯一能做的事
+            className: 'jw-btn jw-btn-primary',
+            onClick: () => { openAdd(task.id) },
+          }, fill(t('createForKind'), {
+            name: (kinds.find((item) => item.id === state.missingKinds[0]) || {}).label
+              || state.missingKinds[0],
+          }))),
         up && h('div', { className: 'jw-muted jw-small' },
           fill(t('usesUpstream'), { name: up.name })),
         !job && !tabJobs.length && state.note
-          && h('div', { className: 'jw-banner err' }, state.note),
+          && h('div', { className: `jw-banner${state.missingKinds ? '' : ' err'}` },
+            h(Icon, { name: state.missingKinds ? 'info' : 'alert', size: 15 }),
+            h('span', null, state.note)),
         !job && tabJobs.length > 0 && h('div', { className: 'jw-muted jw-small' }, t('empty')),
+        jobStale && h('div', { className: 'jw-banner', style: { marginBottom: 10 } },
+          h(Icon, { name: 'alert', size: 15 }), h('span', null, t('runStaleHint'))),
         job && h(JobView, {
           job, chain, review, api, t, busy,
           onDecide: decide, onWaive: waive, onWake: wake,
@@ -3106,6 +6030,7 @@ window.__ModuleLoader__.load({
           }),
           !sideCollapsed && h('aside', { className: 'jw-side', style: { width: sideW } },
             h(TaskRail, {
+              kinds,
               api, t, tasks: viewTasks, features, trash,
               activeId: task?.id || '',
               onChanged: async (selectId) => {
@@ -3120,58 +6045,90 @@ window.__ModuleLoader__.load({
               },
               onUse: (id) => setTaskId(id),
               onOpenFeature: openFeatureFor,
-              onNew: openCreate,
+              onNew: () => openCreate(),
               onCollapse: () => setSideCollapsed(true),
               onError: setError,
             }))))
     }
 
     /**
-     * 一个任务的整块视图：头部 + 阶段链 + （在跑 / 待办 / 结果）。
+     * 一次运行的整块视图：头部 + 阶段链 + （在跑 / 待办 / 结果）。
      *
      * 单独抽出来是为了能离线渲染：这个仓库里没有浏览器，`Workbench` 的数据靠
      * effect 拉，SSR 不会跑 effect——只有把它做成纯组件，才能拿真账的 JSON
      * 渲染一遍确认不炸。
      */
+    /** 作业头的状态徽标：图标 + 词，颜色只是辅助。 */
+    const JOB_ICON = {
+      done: 'check', failed: 'x', awaiting_review: 'pause', aborted: 'minus',
+      running: 'loader', created: 'loader',
+    }
+
     function JobView({ job, chain, review, api, t, busy, onDecide, onWaive, onWake, onResume, onStop }) {
+      const live = job.status === 'running' || job.status === 'created'
+      const tone = job.status === 'done' ? 'good'
+        : job.status === 'failed' ? 'bad'
+          : job.status === 'awaiting_review' ? 'warn'
+            : live ? 'brand' : ''
+      const lastLog = (job.running?.log || []).slice(-1)[0] || job.running?.label || ''
       return h(React.Fragment, null,
-        h('div', { className: 'jw-card' },
-          h('header', null,
-            h('h3', null, job.feature_name || job.feature),
-            h('span', { className: 'jw-mono jw-muted' }, job.job_id),
-            h('span', { className: 'jw-tag' }, statusWord(t, job.status)),
+        h('div', { className: 'jw-card jw-jobcard' },
+          h('header', { className: 'jw-jobhead' },
+            h('h3', null, job.pipeline_name || job.feature_name || job.feature),
+            h('span', { className: `jw-status${tone ? ` ${tone}` : ''}` },
+              h(Icon, { name: JOB_ICON[job.status] || 'circle', size: 13,
+                className: live ? 'spin' : undefined }),
+              statusWord(t, job.status)),
+            h('span', { className: 'jw-spacer' }),
+            h('span', { className: 'jw-mono jw-muted jw-jobid' }, job.job_id),
             h('span', { className: 'jw-muted jw-small' },
               `${job.input?.filename || ''}${job.created_at ? ` · ${job.created_at}` : ''}`)),
+          // 一条功能线的步骤：外层是一个 job，点开能看见它跑到哪一段。
+          // 单功能的老 job 没有 features，不显示这一条。
+          Array.isArray(job.features) && job.features.length > 1
+            && h('div', { className: 'jw-row', style: { flexWrap: 'wrap', marginTop: 8 } },
+              job.features.map((step) => h('span', {
+                key: step.id,
+                className: `jw-chip${step.id === job.feature ? ' on' : ''}`
+                  + `${step.status === 'failed' ? ' bad' : ''}`
+                  + `${step.status === 'awaiting_review' ? ' warn' : ''}`,
+              }, `${step.name || step.id} · ${statusWord(t, step.status)}`))),
           h(Stages, { chain: chain || job.stages || [], t }),
-          // 在跑的这一步：把最新一行进度垫在阶段链下面。CPU 上模型识别要
+          // 在跑的这一步：把最新一行进度垫在步骤条下面。CPU 上模型识别要
           // 几分钟，只显示一个"正在跑"人会以为卡死了。
-          job.running && h('div', { className: 'jw-muted jw-small', style: { marginTop: 6 } },
-            `${t('running')}：${(job.running.log || []).slice(-1)[0] || job.running.label}`
-            + ` · ${job.running.seconds}s`),
+          job.running && h('div', { className: 'jw-progress' },
+            h('div', { className: 'jw-progress-bar' }),
+            h('div', { className: 'jw-progress-line' },
+              h(Icon, { name: 'loader', size: 13, className: 'spin' }),
+              h('span', null, `${t('running')}：${lastLog} · ${job.running.seconds}s`))),
           job.status === 'failed' && h('div', { className: 'jw-banner err', style: { marginTop: 10 } },
-            job.error || t('failed')),
+            h(Icon, { name: 'alert', size: 15 }),
+            h('span', null, job.error || t('failed'))),
           // 状态还说"正在跑"、后台却没有这个进程：多半是被中止过或插件重启过。
           // 不写清楚，页面就一直转圈，人只会以为"卡了"。
           job.stalled && h('div', { className: 'jw-banner err', style: { marginTop: 10 } },
-            t('stalled'),
-            h('div', { className: 'jw-small' }, t('stalledHint'))),
+            h(Icon, { name: 'alert', size: 15 }),
+            h('span', null,
+              h('strong', null, t('stalled')),
+              h('div', { className: 'jw-small' }, t('stalledHint')))),
           (job.status === 'failed' || job.status === 'aborted' || job.stalled)
             && h('div', { className: 'jw-row', style: { marginTop: 8 } },
-              h('button', { className: 'jw-btn', disabled: !!busy, onClick: onResume }, t('resume')),
+              h('button', { className: 'jw-btn', disabled: !!busy, onClick: onResume },
+                h(Icon, { name: 'rotate-ccw', size: 14 }), t('resume')),
               job.stalled && h('button', {
                 className: 'jw-btn jw-btn-ghost jw-btn-danger', disabled: !!busy, onClick: onStop,
-              }, t('stop'))),
+              }, h(Icon, { name: 'stop', size: 13 }), t('stop'))),
           job.status === 'running' && !job.stalled && h('div', { className: 'jw-row', style: { marginTop: 8 } },
             h('button', { className: 'jw-btn jw-btn-ghost jw-btn-danger', disabled: !!busy, onClick: onStop },
-              t('stop'))),
+              h(Icon, { name: 'stop', size: 13 }), t('stop'))),
           job.status === 'aborted' && h('div', { className: 'jw-muted jw-small', style: { marginTop: 10 } },
             `${t('stopped')}。${t('stalledHint')}`),
-          job.running && h('div', { style: { marginTop: 10 } },
-            h('div', { className: 'jw-muted jw-small' },
-              `${t('running')}：${job.running.label} · ${job.running.seconds}s`),
-            job.running.log?.length
-              ? h('pre', { className: 'jw-log' }, job.running.log.join('\n'))
-              : null)),
+          job.running?.log?.length
+            && h('div', { className: 'jw-terminal' },
+              h('div', { className: 'jw-terminal-head' },
+                h(Icon, { name: 'terminal', size: 13 }),
+                h('span', null, t('logTitle'))),
+              h('pre', { className: 'jw-log' }, job.running.log.join('\n')))),
 
         job.status === 'awaiting_review' && review && h(ReviewTable, {
           review,
@@ -3257,9 +6214,10 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale'],
       apply,
       // 离线渲染测试用（浏览器里没人读它）：没有浏览器时靠它验证组件不炸。
-      __internals: { Workbench, JobView, Stages, ReviewTable, ResultPanel, EnvPanel,
-        SheetPreview, SheetTable, ReportFrame, windowOf, columnLayout, textWidth, TaskCreate, TaskRail, EnvCard,
-        FeatureTile, Detail, featureState, chipClass, pollDelay, DICT, translate },
+      __internals: { Icon, ICONS, Workbench, JobView, Stages, ReviewTable, ResultPanel, EnvPanel,
+        SheetPreview, SheetTable, ReportFrame, windowOf, columnLayout, textWidth, WorkspaceCreate, DatasetAdd, DatasetPanel, TaskRail, EnvCard,
+        FeatureTile, Detail, featureState, chipClass, pollDelay, runIsStale, hasActiveRun,
+        ConfigEdit, IntakePendingBanner, DICT, translate },
     }
   },
 })

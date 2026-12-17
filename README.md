@@ -2,17 +2,18 @@
 
 面向财务人员 / 会计师事务所的本地会计工具，主界面是 **DSH 插件「审计工作台」**。
 功能按**数据层**分组：`序时账处理`（对方科目分析 → 清洗 → 现金流量表编写 / 会计分录测试，
-四个功能共用同一份账）与 `成本计算`（采购明细，与账完全独立，尚未接入）。同一层内共用
-同一份已配好的数据与同一套阶段机；复核由当前会话的 agent 接手，数据不出本机。
+四个功能共用同一份账）、`银行流水核对`（序时账 + 银行流水，两份输入）与 `成本计算`
+（采购明细，与账完全独立，尚未接入）。同一层内共用同一份已配好的数据与同一套阶段机；
+复核由当前会话的 agent 接手，数据不出本机。
 
 ![Python](https://img.shields.io/badge/Python-3.11~3.13-blue.svg)
 ![DSH Plugin](https://img.shields.io/badge/DSH-Plugin-4c63c4.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 
 > 💡 不懂代码也没关系：在 DSH 里 **插件 → 添加插件** 输入 `dsh-auditor` 装上（发布在 npm），
-> 再到「审计工作台」页签点「环境配置」，从上到下点完六步，就有能跑的引擎了。
+> 再到「审计工作台」页签点「环境配置」，点「一键安装」，就有能跑的引擎了。
 >
-> 🧭 装哪个目录、模块之间谁依赖谁，看 [`INSTALL.md`](INSTALL.md)。
+> 🧭 源码装要哪些目录、模块之间谁依赖谁，看下面的「🚀 快速开始 · 方式二」与「📁 项目结构」。
 > 旧的 Streamlit、FastAPI + React、3.0 打包版都已归档到 `_archive/`（见其 README）。
 
 ---
@@ -66,18 +67,20 @@
 | **在线方案预览** | Web 端直接查看和选择方案 |
 | **批量导出** | 支持 Excel 格式结果下载 |
 
-### 💱 银行流水匹配
-基于明细科目配对与多算法匹配引擎的序时账-银行流水核对工具。
+### 💱 银行流水合并与匹配
+多份流水先合并成一张规范表，再与序时账逐笔核对；程序能配的都配掉，剩下的才交 AI 复核。
 
 | 特性 | 描述 |
 |------|------|
-| **字段智能识别** | 自动识别序时账/银行流水的标准列，支持手动修正映射 |
-| **科目-流水配对** | 按明细科目（如"银行存款-建行0911"）智能配对对应银行流水文件 |
-| **多级匹配引擎** | 1v1 精确匹配 → 双向聚合漏斗 → 回溯/DP 求解 → 疯狂聚合兜底 |
-| **相似度筛选** | 公司名称余弦相似度筛选唯一解，金额日期双重容差 |
-| **诊断面板** | 对方科目分析、明细科目月度分布、核对过程详情 |
+| **多文件合并** | 多银行、同一银行多个月、同一文件多张 sheet 一起传；每份单独认列后落到同一组规范列，来源文件与行号留底 |
+| **表头行探测** | 建行/农行那种「标题行 → 账号行 → 空行 → 列名」的表，自动找到表头在第几行，不用手工改文件 |
+| **字段智能识别** | 自动识别序时账/银行流水的标准列，支持逐份手动修正映射（两份表各一套字段） |
+| **科目-流水配对** | 按流水的银行账号 ↔ 明细科目自动配对（科目名里的账号被空格/括号断写也认）；配不上的明确报出，不猜 |
+| **重复流水告警** | 同一笔被两份流水重复导出时按流水号报出来（默认不删） |
+| **多级匹配引擎** | 1v1 精确匹配 → 双向聚合漏斗 → 回溯/DP 求解 → 时序兜底 |
+| **AI 复核** | 匹配完仍有剩余、且程序给了候选的，交 AI 判「未达账项 / 配候选1-3」 |
 | **月度差异** | 序时账与银行流水按科目/月份的收入支出差异总览 |
-| **结果导出** | 匹配/未达账项明细 Excel 一键下载 |
+| **结果导出** | 核对结果 / 未达账项 / 月度差异 / 复核结论 四张表一键下载 |
 
 ### 🧰 小工具
 日常办公效率工具集（原「基米工具箱」桌面版功能，已全部移植为 Web 页面，复用原桌面版核心逻辑）。
@@ -108,8 +111,8 @@
 `dsh-auditor-<版本>.zip` 解压到**一个固定目录**，例如 `D:\dsh-auditor`，别解压到下载目录——
 以后升级要覆盖同一个目录；然后在 **插件 → 添加插件** 里填这个目录的绝对路径）。
 
-装完打开「审计工作台」→「环境配置」，从上到下点完六步：Python 解释器 → 虚拟环境 →
-基础依赖 → CPU 版 torch → 模型文件 → 基座 BGE。引擎与模型落在
+装完打开「审计工作台」→「环境配置」，点「一键安装」：Python 解释器 → 虚拟环境 →
+基础依赖 → 模型依赖 → 模型文件，缺什么装什么（也能逐步点）。引擎与模型落在
 `%LOCALAPPDATA%\dsh-auditor\engine`、venv 落在 `%LOCALAPPDATA%\dsh-auditor\venv`（引擎目录
 之外），**都与插件目录无关**：以后换新版本，不用重装环境。
 
@@ -123,9 +126,9 @@ git clone <仓库地址>
 cd Accounting-Entry-Test
 
 # 创建并激活虚拟环境
-python -m venv venv
-venv\Scripts\Activate.ps1   # Windows
-source venv/bin/activate     # macOS/Linux
+python -m venv .venv
+.venv\Scripts\Activate.ps1   # Windows
+source .venv/bin/activate     # macOS/Linux
 
 # ① 基础依赖（阿里云镜像源，国内快）
 pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
@@ -136,6 +139,11 @@ pip install -r requirements-nn.txt -i https://mirrors.aliyun.com/pypi/simple/
 modelscope download daijiaoshou/hajishou-V2.0 --local_dir core/nn/_storage
 python -c "from core.nn.model_loader import resolve_model_dir; print(resolve_model_dir('BAAI/bge-large-zh-v1.5'))"
 ```
+
+> 源码手动装时，只有这些目录参与运行：`core/`、`features/`、`journal_io/`、
+> `accounting_domain/`、`jobflow/`（必装）与 `dsh_plugin/journal-workbench/`（要用工作台才装）；
+> `tools/train/` 只有要重训才用；`_archive/`（旧界面与旧打包）、`_dev/`（测试与开发脚本）、
+> `case/`（示例账）都不参与运行，不用装。
 
 > 只想把插件分给别人：一句话就够——「DSH 里 插件 → 添加插件，输入 `dsh-auditor`」。
 > 联网装不上时再给 [dsh-auditor](https://github.com/daijiaoshou-ds/dsh-auditor) 这个 git 地址
@@ -180,8 +188,11 @@ pip install -r requirements-train.txt -i https://mirrors.aliyun.com/pypi/simple/
 | **DSH 插件**（审计工作台） | 装 `dsh_plugin/journal-workbench`；左侧边栏一个图标，对话里也有一个页签 | 日常用：传账、看阶段、复核、下载；复核交给这个任务自己的会话 |
 | 命令行 | `journal.bat` / `python journal.py …` | 脚本、批量、agent 直接驱动 |
 
-> 两边读写同一份 `_storage_jobs/<id>/`：页面上跑到一半关掉，
-> `journal.py next <job_id>` 接着走；反过来也一样。
+> 两边读写同一份 `_storage_jobs/.tasks/<task>/jobs/<run_id>/`：一条功能线的一次
+> 运行是一个 `run_id`（`run.json` + `source/` + `features/` 下的功能运行），
+> 页面上跑到一半关掉，`journal.py next <run_id>` 接着走；反过来也一样。
+> 起下游会自动补前置：点「序时账清洗」会先把「对方科目分析」跑掉并在它的
+> 复核位停下，而不是各建一个平级 job。
 > 旧的 Streamlit（8501）与 FastAPI + React（8502）两套界面已整体移入 `_archive/`，
 > 需要时按 [`_archive/README.md`](_archive/README.md) 取回。
 
@@ -201,14 +212,17 @@ plugin_manager install_bundle
   name: dsh-journal-workbench
   config:
     repoRoot: <仓库绝对路径>
-    python: <仓库绝对路径>/venv/Scripts/python.exe
+    python: <仓库绝对路径>/.venv/Scripts/python.exe
 ```
 
 改 Host 代码（`src/*.js`）要关一次再开插件；改 `client.js` 刷新页面即可。
 细节见 [`dsh_plugin/journal-workbench/README.md`](dsh_plugin/journal-workbench/README.md)。
 
-**四个功能串成一条管线。** 顺序是「对方科目分析 → 序时账清洗 → 现金流量表 / 会计分录测试」，
-后一个自动接着前一个的产物，不用手选（同一任务里最近一次跑完的那个）：
+> 开发版（本仓库 `dsh_plugin/journal-workbench`）与 npm 包版（`dsh-auditor`）的
+> `journal_*` 工具**同名，不要同时开**。
+
+**账务四个功能属于一条功能线，共用一个 Run。** 顺序是「对方科目分析 → 序时账清洗 →
+现金流量表 / 会计分录测试」，Run 按 `upstream_required` 自动补前置，不用先手工跑上游：
 
 - **对方科目排在最前面**，是因为它不需要模型（纯算术穷举）。放在清洗后面的话，
   "只想看看对方科目"也变成了必须先下载模型。
@@ -221,6 +235,20 @@ plugin_manager install_bundle
 接上游时 `read` / `clean` 整段跳过（不加载模型、不会得出不同的桶，也不会把已经
 判过的桶再问一遍）；下游只补一遍它才看得见的那类问题（比如现金流看"桶和钱的方向
 对不上"）。
+
+**银行流水核对不在那条管线里**：它在**工作区**里，工作区可以同时装「序时账」和
+「银行流水」两份资料（每类最多一份），核对按账号把流水配到「银行存款-XX」明细科目，
+硬依赖「银行流水合并」先跑完。程序先把金额/日期/交易方能对上的配掉，剩下的才停到
+复核位（未达账项 / 指认候选），所以它只在"确实有剩余"时才挡你。
+
+**资料先上传，再回答"这是什么"。** 加资料时先把文件传进来，`scan` 扫全部 Sheet
+的表头区（不读整表），按**完整列名**把同结构的表并成一组（12 个月的流水是一组）；
+再逐组选类型（序时账 / 银行流水 / 采购明细 / 忽略）并配一次映射。一份文件里可以
+同时有序时账、流水、说明页；类型贴在**组**上，不贴文件。一次分析里的所有资料
+合起来是一个**工作区**；每个功能在 `features/declarations.py` 里声明要哪些资料、
+要哪些字段（必须/可选）、依赖哪个功能。必须字段是工作区的门槛（所有功能声明的
+并集），缺了建不出来——这是刻意的：缺摘要的账清洗会把整本判成「未分类」，缺明细
+科目的账流水核对会把多户并成一个「未分类」。
 
 ### AI 复核：交给 agent，不是"网页调模型 API"
 
@@ -235,7 +263,7 @@ plugin_manager install_bundle
 |---|---|---|
 | 工作台（左侧边栏） | 人 | 上传、看阶段、**自己改几条**、下载 |
 | `journal_*` 工具 | AI（任务自己的复核会话） | `journal_next` → 判 → `journal_submit` → `journal_report` |
-| `_storage_jobs/` | 两边共用 | 同一份 `state.json` / `decisions`，谁后写谁生效 |
+| `_storage_jobs/` | 两边共用 | 同一份 `state.json` / `decisions`，谁后写谁生效；功能线 Run 在 `.tasks/<task>/jobs/<run_id>/`（`features/` 下是各功能运行），无工作区在 `.standalone/` |
 
 任务停在复核位时**不会自动叫 AI**（跑功能是跑功能，复核是另一件事）。你在页面上点
 「AI 复核这批」才叫醒这个任务的复核会话；不想复核就点「不复核，直接用」，按原判出
@@ -243,30 +271,54 @@ plugin_manager install_bundle
 
 ```bash
 journal inbox                                  # 有哪些任务在等我
-journal next    <job_id>                       # 下一步 + 待办（含整张凭证的分录）
-journal request <job_id> --offset 20           # 条数多时分页
-journal submit  <job_id> --file d.json --by ai
-journal submit  <job_id> --empty --stage review_bucket   # 这批不用改
-journal report  <job_id>                       # 结果摘要（转述给用户用）
-journal resume  <job_id>                       # 失败/中止后从断点继续
-journal abort   <job_id>                       # 中止（先杀掉进程再调它）
-journal export  <job_id> --dest 输出目录
+journal next    <run_id>                       # 下一步 + 待办（含整张凭证的分录）
+journal request <run_id> --offset 20           # 条数多时分页
+journal submit  <run_id> --file d.json --by ai
+journal submit  <run_id> --empty --stage review_bucket   # 这批不用改
+journal report  <run_id>                       # 结果摘要（转述给用户用）
+journal resume  <run_id>                       # 失败/中止后从断点继续
+journal abort   <run_id>                       # 中止（先杀掉进程再调它）
+journal export  <run_id> --dest 输出目录
 ```
 
-读表与认列在**配账那一步只做一次**（页面「新建任务」/`journal prepare`：解析成
-`prepared/raw.parquet` + `schema.json`），四个功能都从它载入，不再各自解析 xlsx；
-命令行直接给文件、没配过账时仍旧当场解析。
+读表与认列**只在加资料时探一次表头**（`journal scan`：只读表头区，按完整列名
+分组）；类型定了以后映射只是列名的纯函数。配账按确认过的 `ledger/prepare.json`
+读（`journal prepare --plan`：多张同表头的表拼成一份，解析成
+`prepared/raw.parquet` + `schema.json`），账务四功能都从它载入，不再各自解析 xlsx；
+银行流水核对在这份账之外再读一份流水；命令行直接给文件、没配过账时仍旧当场解析。
 
 待办里每条都带「分录」（整张凭证按科目+方向聚合）——判业务桶看的是对方科目，
-只给"一个科目 + 一个金额"判不出来。判断口径、常见判错模式、分批与出错处理见
-**[`AGENT_PLAYBOOK.md`](AGENT_PLAYBOOK.md)**；分层设计见
-`docs/design/architecture_v5.md` §3.8。
+只给"一个科目 + 一个金额"判不出来。复核时的判断口径、常见判错模式在
+`features/<功能>/review-guide.md`（复核会话被叫醒时整份发给它）；出错处理与
+收尾汇报见下面「排障与交付」。分层设计见 `docs/design/architecture_v5.md` §3.8。
 
 ### 在插件里用
 
-打开「审计工作台」→ 右栏「＋」新建任务（传账、确认字段映射）→ 主区点一个功能开始处理
+打开「审计工作台」→ 右栏「＋」新建一个**空工作区** → 在「资料」里加文件：先上传，
+扫出结构组后逐组选类型、配字段、加入工作区。之后主区点一个功能开始处理
 → 停在复核位就在表里改几条、或交给这个任务的 AI 会话 → 结果页直接看产物表（或下载）。
-四个功能共用同一份账，按 对方科目 → 清洗 → 现金流 / 分录测试 的顺序接上游结果。
+账务四功能共用同一份账，按 对方科目 → 清洗 → 现金流 / 分录测试 的顺序接上游结果；
+银行流水核对在同一个工作区里加两份资料（账 + 流水）。
+
+**AI 上传**：工作区「资料」区另有一个「AI 上传」入口：整批上传文件（不用先选类型）→
+页面扫描结构 → 让 AI 配置 → AI 会话用 `journal_intake_brief` 拿字段组/契约/建议映射，
+用 `journal_intake_submit` 交草稿（只写上传目录里的 `.intake.json`，不写工作区）→
+页面按草稿预填，人在组卡里确认/调整后点「加入工作区」才走正常的保存。AI 读文件不强制
+用我们的工具；校验仍走同一套门槛与试读（`journal verify`），草稿、被驳回提交、忽略组都不进
+沉淀库。配置期间可以切去看 AI 会话；再回工作区时首页会列出未完成的 AI 批次，点「查看方案 / 继续」
+从草稿原样接上（页面重开、换视图也不会丢）。
+`brief` 的 `sheets` 同时带 0 基 `header_row` 和 Excel 行号 `header_row_1based`；`suggestions`
+只给必须字段基本对得上的 kind，并带 `synthetic`（合成列）、`sources`（来源规则）和
+`confidence`；表内已有账号列时，标题区多个账号只记 `notes`，不再当作冲突警告。
+银行流水把「币种」列为可选字段，合并规范表与导出自带币种列。
+
+**改字段配置**：已加入工作区后，在「资料」卡上点「改字段配置」可以改已有组的 `kind` 与
+`mapping`（数据、文件、表头行不可改；有运行在跑/等复核时禁用）。保存成功会重算已解析账、
+`config_rev` +1 并把这次配置写进 `<jobs>/.intake/library.json`；旧配置跑完的结果显示「需重跑」，
+不再满足下游依赖，重新起跑会用新配置新建运行。命令行/agent 侧对应：
+`journal verify <plan.json>`、`journal intake-brief <plan.json>`、
+`journal intake-lib [--forget-header …] [--forget-word bank:列名]`；
+agent 工具为 `journal_intake_brief` / `journal_intake_submit`（与 `journal_submit` 无关）。
 
 ### 序时账清洗
 
@@ -294,15 +346,77 @@ journal export  <job_id> --dest 输出目录
 4. **方案选择**：多借多贷分录查看穷举计算结果
 5. **导出结果**：下载包含对方科目的完整数据
 
-### 银行流水匹配
+### 银行流水合并与匹配
 
-核心在 `bank_statement_matcher/`，**还没接进 jobflow 与插件**；接入后会在
-「审计工作台」里作为一个功能出现。目前它仍是独立子项目，入口见该目录自己的说明。
+在「审计工作台」里新建工作区，加资料时先传序时账 + 若干份银行流水（多银行、
+同银行多月都可以一次传）。**合并在前、核对在后，两者属于同一条银行线**，Run 会
+自动把合并放进 plan，不需要手工指定上游：
+
+```bash
+journal run 序时账.xlsx --feature bank_merge \
+  --input bank=招行1月.xlsx --input bank=招行2月.xlsx --input bank=建行.xlsx
+journal run 序时账.xlsx --feature bank_match \
+  --input bank=招行1月.xlsx --input bank=招行2月.xlsx --input bank=建行.xlsx \
+  # 同一个工作区、同一条银行线：Run 自动补 bank_merge
+journal next <run_id>           # 每条待办：流水 + 候选1/2/3
+journal submit <run_id> --file d.json   # value：未达账项 / 配候选1 / 配候选2 / 配候选3
+journal report <run_id>         # 匹配数、AI 指认、两侧未匹配、产物路径
+```
+
+- 每份流水的 sheet / 表头行 / 映射可以按 `文件!sheet` 确认：
+  `--bank-options '{"建行.xlsx!1月": {"header_row": 3}}'`；只写文件名表示整份文件。
+- 一个工作簿里有多张 sheet 时**逐张探**：封面、分月、业务明细（销售/库存）都在
+  一眼里，只读像流水的那几张，跳过的写明原因；表头不在第一行会先自动探
+  （前 30 行打分），没把握会标出来。读法计划落在 `out/read/plan.json`。
+- 页面上先按**列名分组**：同表头的分月表是一组，一组只配一次映射；组内逐张勾
+  「参与」、改表头行。改表头行会带覆盖重扫这一张（只看表头区），列和分组跟着换。
+  起跑时页面把派生资料里的**字段组**（组映射 + 每张表的表头行）交给合并，
+  读表计划 `source=groups`；老工作区 / 老 agent 仍走 `--bank-options` 的兼容路。
+- 这套读法不是流水专有：账 / 采购明细的表头不在第一行时，scan 同样会先探出来，
+  给一个「表头行」可改。**确认过的读法随资料存下来**，配账和功能运行都按它读，
+  不再重新找一遍表头——再探可能探出另一行，跑出来的结果和人对过的不是同一件事。
+- 账上多个「银行存款-XX」科目时，按流水的「银行账号」列自动配对（科目名里带账号
+  数字就能对上，空格/括号断写也认）；配不上会明确报出来，而不是把同一笔流水给
+  每个科目各配一次。文件名只作提示，不参与自动判定。
+- 配对优先走**全局账号台账**（配过一次，之后零打扰）；自动配不上的账号连同候选
+  科目一起列出来，用 `--pairing '{"账号":"科目"}'` 指一次即入台账。同一个账号
+  跨多份流水只算一个配对单元。
+- 流水必须有**本方账号**列：合并少一列账号也能成表，但核对要靠它找明细科目。
+  账号被 Excel 存成数字导致尾数丢失时会单独警告。
+- 表头映射与账号台账存在**全局库** `_storage_jobs/.bank/`（和 `.lessons` 一样，属于运行时根、不属于任何工作区）：同表头
+  下次直接复用，人改过的列名会记成词级别名，账号配过一次科目下次零打扰。
+  库自带招行/建行常见导出的种子格式（新机器第一跑少确认一次）。
+  `journal bank-lib` 查看，`--forget-header 1` / `--forget-account <账号>` 删掉。
+- 只有一边有剩余的（账有流水无 / 流水有账无）不进复核队列，导出里按未达账项分类。
+- 产物四张表：核对结果、未达账项、月度差异、复核结论。
 
 ### 小工具
 
 旧的小工具集（Excel 提取 / 文件整理 / 格式互转 / PDF 索引与合并）已随 Streamlit
 界面移入 `_archive/legacy-streamlit/other_tools/`，不再随主流程安装。
+
+### 排障与交付
+
+**复核只在「停在复核位」时发生**：不写进 decisions 的条目保持模型原判
+（`entry_test` 例外——不写 = 未复核，线索仍留在报告里）。出错时照下表处理：
+
+| 现象 | 处理 |
+|---|---|
+| `status: failed` | 看输出里的 error；让用户在页签点"重试"，或 `journal resume <run_id>` |
+| `journal_submit` 返回 rejected | 读 `reason`：取值不合法 / 不在本轮待办 / 缺 key |
+| 一直被驳回 | `journal_next` 确认当前 key 与 value_enum（可能上一轮已经交过） |
+| 待办里没有「分录」字段 | 旧格式的 request，`resume` 一次会重新生成 |
+| 页面上显示「进程已中断」 | 后台进程没了（被中止过、应用重启过）：点"重试"从断点继续，或"中止"后重新开始 |
+| 开始处理被挡："已经有一个没跑完的运行" | 这份账上这个功能还在跑/等复核；先处理那个运行（中止或复核完） |
+| 收不到叫醒提醒 | 任务是在别的会话发起的（或命令行起的），没人可叫；让用户点「叫 AI 复核」 |
+| 提醒里的条数已经对不上 | 提醒是排队投递的，可能已经跑完/被别人交了——以 `journal_next` 为准 |
+
+**复核完交给用户什么**（`journal_report` 的结果里都有，但不要只贴 JSON）：
+
+1. 规模：多少凭证 / 多少分录行
+2. 复核了什么：改了几条、依据是什么（典型 2–3 例）；`entry_test` 说拒了几条误报
+3. 剩下的不确定：多少条标了「需复核」/「未复核」/「疑似」，集中在哪类
+4. 产物在哪：文件路径 + 几张表（用户可以从页签直接下载）
 
 ---
 
@@ -312,8 +426,6 @@ journal export  <job_id> --dest 输出目录
 ├── journal.py                  # 命令行入口（薄壳，实现在 jobflow/cli.py）
 ├── journal.bat                 # Windows 包装
 ├── README.md                   # 项目简介
-├── INSTALL.md                  # 装哪个目录、装什么（给 AI 的防呆说明）
-├── AGENT_PLAYBOOK.md           # ★ AI 复核操作手册（给 agent 看的那份）
 ├── requirements.txt            # 基础依赖（功能版）
 ├── requirements-nn.txt         # NN 推理依赖（模型版）
 ├── requirements-train.txt      # 训练依赖（训练版）
@@ -324,12 +436,15 @@ journal export  <job_id> --dest 输出目录
 │   ├── src/                        #   HTTP 路由 / 后台跑 / 叫醒 / 任务存储
 │   └── locale/                     #   中英文案
 │
-├── jobflow/                    # 编排层：Stage(program|ai) / Job / state / decision / CLI
-├── features/                   # 四个功能，每个目录自包含
+├── jobflow/                    # 编排层：Run（一条功能线）/ Job（功能阶段机）/ CLI
+├── features/                   # 六个功能，每个目录自包含
 │   ├── contra/                 #   对方科目分析（穷举 + 奥卡姆排序）
 │   ├── cleaning/               #   接对方科目 → 读表/分类/复核桶 → 写回
 │   ├── cashflow/               #   接上游 → 编表 → 复核 → 导出（含映射表 assets/cf）
 │   ├── entry_test/             #   会计分录测试（完整性 / 画像 / 检验 / AI 复核）
+│   ├── bank_merge/             #   银行流水合并（多份 → 规范表，银行流水的基座）
+│   ├── bank_match/             #   银行流水匹配（接合并结果 → 匹配 → 复核未达/候选 → 导出）
+│   │   └── matcher/            #     匹配算法（清洗 / 分块 / DP / 相似度）
 │   └── cost/                   #   成本计算（占位，未接入）
 │
 ├── core/                       # 运行时内核：各功能共用，只有一份
@@ -340,12 +455,11 @@ journal export  <job_id> --dest 输出目录
 ├── tools/train/                # 重训：微调循环 / 训练数据 / 分词可视化 / 评测
 ├── journal_io/                 # 数据层：字段字典 / Journal 多视图 / 读写引擎
 ├── accounting_domain/          # 业务常量：货币资金、损益类、期末结转、汇兑、借支
-├── bank_statement_matcher/     # 银行流水匹配核心（独立，尚未接进 jobflow）
 ├── assets/fonts/               # 中文字体（PDF 索引/转换用）
 ├── case/ training_case/        # 样例账 / 训练样例
 │
 ├── _dev/tests/                 # 回归测试（渲染、jobflow、各功能）
-├── _storage_jobs/              # 任务状态与产物（本地，不入 git）
+├── _storage_jobs/              # .tasks/<ws>/jobs/<run>、.bank/.intake 全局库、.lessons（本地，不入 git）
 ├── _archive/                   # 旧框架（本地，不入 git，见 _archive/README.md）
 │
 └── docs/                       # 文档（按性质分四类，见 docs/README.md）
@@ -426,11 +540,24 @@ journal export  <job_id> --dest 输出目录
 | 必需列 | 说明 | 示例 |
 |--------|------|------|
 | 交易日期 | 银行记账日期 | 2024-01-15 |
-| 交易方 | 对手方名称（用于相似度筛选） | XX科技有限公司 |
+| 银行账号 | **本方**账号，核对靠它配明细科目（不是对方账号） | 442501000056 |
 | 收入金额 | 入账金额 | 10000.00 |
 | 支出金额 | 出账金额 | 0.00 |
+
+**银行流水（可选列）**
+
+| 可选列 | 说明 | 示例 |
+|--------|------|------|
+| 交易方 | 对手方名称（用于相似度择优；没有也能按金额 + 日期配对） | XX科技有限公司 |
 | 摘要 | 流水摘要 | 转账 |
-| 流水号（可选） | 银行流水编号 | 202401150001 |
+| 流水号 | 银行流水编号 | 202401150001 |
+
+> 账号不在列里（在表头上面「查询账号 / 银行账号」右边一格）时，扫描会把它找出来，
+> 合并照样能读——不需要先在 Excel 里加一列。
+>
+> 没有收入/支出两列、只有「金额 + 交易类型（来账 / 往账）」时，扫描会按**值**认出
+> 方向列，收入/支出在合并时折算；交易方如果分成「付款人名称 / 收款人名称」两列，
+> 按方向取一边（来账取付款人、往账取收款人）。
 
 ---
 
@@ -462,7 +589,7 @@ journal export  <job_id> --dest 输出目录
 老用户更新代码后（`git pull`），依赖可能已变化，请重装：
 
 ```bash
-# 激活 venv 后（阿里云镜像源）
+# 激活 .venv 后（阿里云镜像源）
 pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
 # 模型版用户再补一句：
 pip install -r requirements-nn.txt -i https://mirrors.aliyun.com/pypi/simple/

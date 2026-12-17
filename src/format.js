@@ -42,30 +42,67 @@ export function stageLine(stages) {
 
 export function formatFeatures(payload) {
   const features = payload?.features || []
+  const kinds = payload?.kinds || []
   if (!features.length) return '没有注册任何功能。'
+  const labelOf = (id) => (kinds.find((item) => item.id === id) || {}).label || id
   const lines = [`可用功能（${features.length}）`]
+  if (kinds.length) {
+    lines.push('')
+    lines.push('资料类型（每个工作区每类最多一份）：')
+    for (const kind of kinds) {
+      lines.push(`  ${kind.id} · ${kind.label}${kind.many ? '（可多份文件）' : ''}`
+        + `；必须字段：${(kind.required || []).join('、') || '（无）'}`
+        + `${(kind.optional || []).length ? `；可选：${(kind.optional || []).join('、')}` : ''}`)
+    }
+  }
   for (const feature of features) {
     lines.push('')
     lines.push(`${feature.id} · ${feature.name}${feature.description ? ` —— ${feature.description}` : ''}`)
-    const requires = (feature.requires || []).join('、') || '（无）'
-    lines.push(`  必需字段：${requires}`)
+    const needs = (feature.needs || []).map(labelOf)
+    if (needs.length) lines.push(`  需要资料：${needs.join(' + ')}`)
+    for (const [kind, need] of Object.entries(feature.fields || {})) {
+      lines.push(`  必须字段（${labelOf(kind)}）：${(need.required || []).join('、') || '（无）'}`)
+      if ((need.optional || []).length) {
+        lines.push(`  可选字段（${labelOf(kind)}）：${(need.optional || []).join('、')}`)
+      }
+    }
     const stages = (feature.stages || []).map((stage) => (
       stage.actor === 'ai' ? `${stage.title}(复核)` : `${stage.title}(程序)`
     ))
     lines.push(`  阶段：${stages.join(' → ')}`)
-    if ((feature.accepts_upstream || []).length) {
-      lines.push(`  可接上游：${feature.accepts_upstream.join('、')}（用 journal_start 的 upstream）`)
+    if ((feature.upstream_required || []).length) {
+      lines.push(`  硬依赖（没跑完不能开始）：${feature.upstream_required.join('、')}`)
+    }
+    if ((feature.upstream_optional || []).length) {
+      lines.push(`  可接上游：${feature.upstream_optional.join('、')}（跑完了自动接）`)
     }
   }
   return lines.join('\n')
 }
 
 export function formatInspect(payload) {
+  // 银行流水核对一次看两份表：各自一段，标签带角色名，别让人以为是一份表的字段
+  if (Array.isArray(payload?.inputs)) {
+    return payload.inputs.map((item) => formatInspect(item)).join('\n\n')
+  }
   const fields = payload?.fields || []
+  const gate = payload.gate || {}
+  const headerRow = Number(payload.header_row || 0)
+  const headerRows = Number(payload.header_rows || 1)
+  // 表头不在第一行是要说出来的：行号错了列名全错，人得知道该改哪里
+  const where = [
+    payload.sheet ? `表 ${payload.sheet}` : '',
+    (headerRow > 0 || payload.header_confident === false)
+      ? `表头第 ${headerRow + 1} 行${headerRows > 1 ? `（占 ${headerRows} 行）` : ''}`
+        + `${payload.header_confident === false ? '（没把握）' : ''}`
+      : '',
+  ].filter(Boolean).join(' · ')
   const lines = [
-    `${payload.filename} · ${num(payload.rows)} 行 · ${(payload.columns || []).length} 列 · 引擎 ${payload.engine || '?'}`,
+    `${payload.filename} · ${num(payload.rows)} 行 · ${(payload.columns || []).length} 列 · 引擎 ${payload.engine || '?'}`
+      + (where ? ` · ${where}` : ''),
     '',
-    `字段映射（${payload.domain_name || payload.feature} · ${payload.input_label || '表'}）`,
+    `字段映射（${payload.kind_label || payload.kind || '表'}）`
+      + `${(gate.required || []).length ? ` · 必须 ${gate.required.length} 个` : ''}`,
   ]
   for (const field of fields) {
     const mark = field.column ? '✓' : (field.required ? '✗' : '·')
@@ -79,18 +116,20 @@ export function formatInspect(payload) {
   }
   lines.push('')
   if (payload.mapping_complete) {
-    lines.push('必需字段都认到了，可以直接 journal_start。')
+    lines.push('必须字段都认到了：可以建工作区，也可以直接 journal_start。')
   } else {
-    lines.push(`缺必需字段：${(payload.missing_labels || payload.missing || []).join('、')}。`
-      + '确认过对应列后，在 journal_start 的 mapping 里指定。')
+    lines.push(`缺必须字段：${(payload.missing_labels || payload.missing || []).join('、')}。`
+      + '这些是工作区门槛（缺了建不出来），确认过对应列后，在 journal_start 的 mapping 里指定。')
   }
   return lines.join('\n')
 }
 
 export function formatStart(payload) {
+  const files = Array.isArray(payload?.inputs) && payload.inputs.length
+    ? payload.inputs.map((item) => item.filename).filter(Boolean).join(' + ')
+    : payload?.input?.filename || ''
   return [
-    `任务 ${payload.job_id} 已建：${payload.feature_name || payload.feature} · `
-    + `${payload?.input?.filename || ''}`,
+    `运行 ${payload.job_id} 已建：${payload.feature_name || payload.feature} · ${files}`,
     '程序阶段在后台跑，用 journal_next 看进度（1 万行约 4 分钟，6 万行更久）。',
   ].join('\n')
 }
@@ -157,10 +196,13 @@ export function formatNext({ next, state, stages, request, requestPath, running 
     // 传 limit=60 也只给 10 条——参数是撒谎的。
     if (full.length > 0) {
       const vouchers = full.reduce((sum, item) => sum + (Number(item['张数']) || 1), 0)
+      // 清洗/现金流/分录测试的待办是"凭证"，银行流水核对的待办是"笔流水"
+      const unit = full.some((item) => Array.isArray(item['分录']) || item['张数'])
+        ? '张凭证' : '条'
       const window = shown.length && total > shown.length
         ? `（本次第 ${offset + 1}–${offset + shown.length} 组，共 ${total} 组）`
         : ''
-      lines.push('', `待办全貌：${full.length} 组 / ${vouchers} 张凭证${window}`)
+      lines.push('', `待办全貌：${full.length} 组 / ${vouchers} ${unit}${window}`)
       const byBucket = topCounts(full, (item) => item['模型桶'] || item['业务分类'])
       if (byBucket) lines.push(`  按模型桶：${byBucket}`)
       const byConf = topCounts(full, (item) => item['置信度'])
@@ -344,10 +386,19 @@ export function formatReport(payload) {
   const stages = payload?.stages || []
   const result = payload?.result || {}
   const lines = [
-    `任务 ${payload.job_id} · ${payload.feature_name || payload.feature} · ${payload.status}`,
+    `任务 ${payload.job_id} · ${payload.pipeline_name || payload.feature_name || payload.feature} · ${payload.status}`,
     `输入：${payload?.input?.filename || '?'}${payload?.input?.rows ? ` · ${num(payload.input.rows)} 行` : ''}`,
     stageLine(stages),
   ]
+  const results = Array.isArray(payload?.results) ? payload.results : []
+  if (results.length > 1) {
+    lines.push('', '功能线结果：')
+    for (const item of results) {
+      const summary = Array.isArray(item?.result?.summary) ? item.result.summary : []
+      lines.push(`· ${item.feature_name || item.feature}（${item.status}）`
+        + (summary.length ? `：${summary.slice(0, 2).join('；')}` : ''))
+    }
+  }
   const bucket = result.bucket_counts || {}
   const conf = result.confidence_dist || {}
   if (Object.keys(bucket).length) {
