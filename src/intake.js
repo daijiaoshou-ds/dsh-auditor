@@ -119,6 +119,9 @@ export function createIntake({ settings, notify, tasks }) {
       status: 'uploaded',
       files: [],
       scan: null,
+      // AI 通过 journal_intake_rescan 确认过的结构修正（header_row/header_rows）。
+      // 只作用于这次上传副本的重扫；不写原始文件，也不改任务配置之外的东西。
+      scan_overrides: {},
       asked_at: '',
       proposal: null,
       validation: null,
@@ -159,8 +162,9 @@ export function createIntake({ settings, notify, tasks }) {
     draft.files = Array.isArray(draft.files) ? draft.files : []
     draft.files.push({ name: safe, path: target, bytes: data.length })
     // 文件集合变了：之前的扫描/方案作废，状态回到 uploaded
-    if (draft.scan || draft.proposal) {
+    if (draft.scan || draft.proposal || Object.keys(draft.scan_overrides || {}).length) {
       draft.scan = null
+      draft.scan_overrides = {}
       draft.proposal = null
       draft.validation = null
       draft.last_errors = []
@@ -171,10 +175,13 @@ export function createIntake({ settings, notify, tasks }) {
     return { ok: true, path: target, name: safe, bytes: data.length }
   }
 
-  async function runScan(ctx, draft) {
+  async function runScan(ctx, draft, overrides = {}) {
     const files = Array.isArray(draft.files) ? draft.files : []
     if (!files.length) throw new Error('这批还没有上传文件')
     const args = ['scan', ...files.map((item) => item.path)]
+    if (overrides && Object.keys(overrides).length) {
+      args.push('--override', JSON.stringify(overrides))
+    }
     const result = await runJournal({
       python: ctx.python, repo: ctx.repo, args, timeoutMs: 300_000,
       env: { JOURNAL_JOBS_DIR: ctx.jobs },
@@ -197,6 +204,7 @@ export function createIntake({ settings, notify, tasks }) {
     const { dir, draft } = loadBatch(ctx.jobs, task, batch)
     const value = await runScan(ctx, draft)
     draft.scan = value
+    draft.scan_overrides = {}
     draft.status = 'scanned'
     draft.proposal = null
     draft.validation = null
@@ -209,14 +217,33 @@ export function createIntake({ settings, notify, tasks }) {
   function promptFor({ taskName, taskId, batch, dir }) {
     return [
       `工作区「${taskName}」（${taskId}）新上传了一批资料（批次 ${batch}，目录 ${dir}）。`,
-      '若工具列表里还没有 journal_intake_brief / journal_intake_submit，先调用 '
+      '若工具列表里还没有 journal_intake_brief / journal_intake_rescan / journal_intake_submit，先调用 '
         + 'journal_load(group="intake") 加载 AI 上传所需工具（只影响当前会话）。',
-      '请用 journal_intake_brief 拿字段组、字段契约和建议映射；需要时可自己读目录里的原始文件'
-        + '（任何工具都行）。判断每组的 kind（ledger/bank/purchase/ignore）并配好 mapping，'
-        + '再用 journal_intake_submit 提交。',
+      '先用 journal_intake_brief 拿字段组、字段契约和建议映射，判断每组的 kind'
+        + '（ledger/bank/purchase/ignore）并配好 mapping，再用 journal_intake_submit 提交。',
+      '探查原始表格：首选当前会话可用的 xl_* 工具（dsh-excel-use 是可选的第三方插件；'
+        + '工具表里只有 xl_load 时先用它加载 xl 系列——xl_load 只是加载入口，不等于已经'
+        + '用过 xl，加载后按实际需要真正调用 xl_*；没装、没挂或调用不了就跳过，'
+        + '不影响流程，直接用其它可用方式即可）。',
+      'xl 工具 + 自由发挥：xl 本身就可以批量盘点文件/工作簿/Sheet、看结构/表头/样例、'
+        + '读值、查找/汇总等，能做什么、怎么组合都按实际需要来，不要人为限定它只做某类检查。'
+        + '探查方式不设限、不规定分工：可以只用 xl，也可以把 xl 与 Python/openpyxl/pandas、'
+        + 'journal_inspect 或其它当前可用工具自由搭配；Python 不是必需，也不规定它专门负责'
+        + '盘点文件或 Sheet。以可靠、高效地核实原表为准。'
+        + '某种读取方式给出可疑结果（大面积空表、只读到极少行、列明显缺失）时，先换读取'
+        + '方式或用另一工具交叉核实，例如 openpyxl read_only 可能受缓存 dimension 截断，'
+        + '可 reset_dimensions() 或换普通模式/其它工具，不要直接据第一次盘点判空或下结论。'
+        + '建议映射和历史命中也要核对原表实际值；可选字段、合成列在样本里为空或分布异常时，'
+        + '按实际数据选更合适的真实列或说明风险。'
+        + '读取批次目录里的原件自由，但不要直接改原件或绕过插件校验改草稿。',
+      '如果 brief 的表头/列不可信（如 confident=false、只有一列、缺建议、warning 或解析失败），'
+        + '先核实原始文件；若只是表头行或表头层数识别不对，用 journal_intake_rescan 提交'
+        + '该表的 header_row / header_rows 修正，再用它返回的新 brief 配映射和提交，'
+        + '不要为可修正的结构问题直接 ignore。',
       '只提交草稿，不要改工作区/不要调用保存；提交成功后提醒用户：回到审计工作台该工作区的'
-        + '「AI 上传」页确认方案并点「加入工作区」，资料才会进入工作区。',
-      '契约表达不了、缺必须字段或表头不自洽的，说明原因并保留问题，不要硬配。',
+        + '「AI 上传」页确认方案并点「加入工作区」，资料才会进入工作区。'
+        + '确认契约确实表达不了、源数据缺失，或修正结构后仍不自洽的，再标为 ignore 并在 note '
+        + '里写清核实的依据；能确定的映射不要硬配错列。',
     ].join('\n')
   }
 
@@ -326,7 +353,7 @@ export function createIntake({ settings, notify, tasks }) {
       if (!Array.isArray(draft.files) || !draft.files.length) {
         throw new Error('这批还没有上传文件')
       }
-      draft.scan = await runScan(ctx, draft)
+      draft.scan = await runScan(ctx, draft, draft.scan_overrides || {})
       draft.status = 'scanned'
       writeDraft(dir, draft)
     }
@@ -356,6 +383,61 @@ export function createIntake({ settings, notify, tasks }) {
     return out
   }
 
+  /**
+   * AI 提交的结构修正：只接受本批次已扫描到的「文件名!sheet名」，
+   * 只覆盖表头起始行（0 基）与表头占几行，不信任任意路径或任意字段。
+   */
+  function cleanScanOverrides(raw, scan) {
+    if (raw === undefined || raw === null) return {}
+    if (typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('overrides 必须是对象：{"文件名!sheet名": {"header_row": 0基行号, "header_rows": 1或2}}')
+    }
+    const labels = new Set((Array.isArray(scan?.sheets) ? scan.sheets : [])
+      .filter((item) => item && item.file)
+      .map((item) => (item.sheet ? `${item.file}!${item.sheet}` : String(item.file))))
+    const integerOf = (value) => {
+      if (typeof value === 'number') return Number.isInteger(value) ? value : Number.NaN
+      if (typeof value === 'string' && value.trim() !== '') {
+        const parsed = Number(value)
+        return Number.isInteger(parsed) ? parsed : Number.NaN
+      }
+      return Number.NaN
+    }
+    const out = {}
+    for (const [rawKey, rawValue] of Object.entries(raw)) {
+      const key = String(rawKey).trim()
+      if (!labels.has(key)) {
+        const sample = [...labels].slice(0, 6).join('；')
+        throw new Error(`overrides 的键「${key}」不是这批扫描到的表；请用「文件名!sheet名」`
+          + `（CSV 等无 sheet 名时只用文件名）。可用示例：${sample || '（先让页面扫描）'}`)
+      }
+      if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) {
+        throw new Error(`overrides「${key}」必须是 {"header_row": 0基行号, "header_rows": 1或2}`)
+      }
+      for (const field of Object.keys(rawValue)) {
+        if (!['header_row', 'header_rows'].includes(field)) {
+          throw new Error(`overrides「${key}」不支持字段 ${field}；只接受 header_row（0 基）和 header_rows`)
+        }
+      }
+      if (!Object.prototype.hasOwnProperty.call(rawValue, 'header_row')) {
+        throw new Error(`overrides「${key}」必须给 header_row（0 基）；只改层数不行`)
+      }
+      const headerRow = integerOf(rawValue.header_row)
+      if (!Number.isInteger(headerRow) || headerRow < 0) {
+        throw new Error(`overrides「${key}」的 header_row 必须是 ≥0 的整数（0 基，Excel 第 1 行传 0）`)
+      }
+      let headerRows = 1
+      if (Object.prototype.hasOwnProperty.call(rawValue, 'header_rows')) {
+        headerRows = integerOf(rawValue.header_rows)
+        if (!Number.isInteger(headerRows) || headerRows < 1 || headerRows > 10) {
+          throw new Error(`overrides「${key}」的 header_rows 必须是 1~10 的整数`)
+        }
+      }
+      out[key] = { header_row: headerRow, header_rows: headerRows }
+    }
+    return out
+  }
+
   function sheetsOfScanGroup(scan, groupId) {
     const groups = Array.isArray(scan?.groups) ? scan.groups : []
     const group = groups.find((item) => String(item.id || '') === groupId)
@@ -376,6 +458,38 @@ export function createIntake({ settings, notify, tasks }) {
       }))
   }
 
+  /**
+   * AI 发现表头/层数识别不对时的正规纠错入口：只在本批上传副本上按
+   * overrides 重扫，不改原件、不改工作区；新 scan 成为后续 brief / submit
+   * 的唯一依据（返回新 brief，group_id 与列都可能变化，必须按新的配）。
+   */
+  async function rescan(agent, { task, batch, overrides } = {}) {
+    const ctx = await ctxFor(agent)
+    const { dir, draft } = loadBatch(ctx.jobs, task, batch)
+    if (draft.status === 'proposed') {
+      throw new Error('这一批已经提交过方案（等待用户确认），不能再重扫；要重配请在页面重新发起或换一批')
+    }
+    if (!Array.isArray(draft.files) || !draft.files.length) {
+      throw new Error('这批还没有上传文件')
+    }
+    let known = draft.scan
+    if (!known) known = await runScan(ctx, draft, draft.scan_overrides || {})
+    const clean = cleanScanOverrides(overrides, known)
+    const value = await runScan(ctx, draft, clean)
+    draft.scan = value
+    draft.scan_overrides = clean
+    // ask 后 AI 还在同一轮里工作时保持 analyzing，页面轮询才不会把它当成
+    // 已经交完；直接调用工具的其它场景按已扫描保存。
+    draft.status = draft.status === 'analyzing' ? 'analyzing' : 'scanned'
+    draft.proposal = null
+    draft.validation = null
+    draft.last_errors = []
+    draft.error = ''
+    writeDraft(dir, draft)
+    const result = await brief(agent, { task, batch })
+    return { ...result, rescanned: true, scan_overrides: clean }
+  }
+
   async function submit(agent, payload = {}) {
     const task = String(payload?.task || '').trim()
     const batch = String(payload?.batch || '').trim()
@@ -391,7 +505,7 @@ export function createIntake({ settings, notify, tasks }) {
       if (!Array.isArray(draft.files) || !draft.files.length) {
         throw new Error('这批还没有上传文件')
       }
-      draft.scan = await runScan(ctx, draft)
+      draft.scan = await runScan(ctx, draft, draft.scan_overrides || {})
       draft.status = 'scanned'
       writeDraft(dir, draft)
     }
@@ -420,9 +534,18 @@ export function createIntake({ settings, notify, tasks }) {
     const planGroups = norm.map((item) => {
       const sg = byScan.get(item.group_id)
       const accounts = Array.isArray(sg?.accounts) ? sg.accounts : []
-      const account = accounts.length === 1 && !sg?.account_conflict
-        ? { value: String(accounts[0]?.value || ''), label: String(accounts[0]?.label || '') }
-        : null
+      let account = null
+      if (accounts.length === 1 && !sg?.account_conflict) {
+        account = { value: String(accounts[0]?.value || ''), label: String(accounts[0]?.label || '') }
+      } else if (sg?.account_by_sheet && accounts.length > 0) {
+        // 同一模板对应多个账户：每张表自带标题区账号，读表时逐表取值
+        account = {
+          value: String(accounts[0]?.value || ''),
+          label: String(accounts[0]?.label || ''),
+          by_sheet: true,
+          values: accounts.map((entry) => String(entry?.value || '')),
+        }
+      }
       return {
         group_id: item.group_id,
         kind: item.kind,
@@ -481,7 +604,12 @@ export function createIntake({ settings, notify, tasks }) {
     const perGroup = new Map((verdict.groups || []).map((group) => [
       String(group.group_id || ''), Array.isArray(group.warnings) ? group.warnings : [],
     ]))
-    draft.proposal = { at: now(), by: 'ai', groups: proposalGroups }
+    const appliedOverrides = draft.scan_overrides && Object.keys(draft.scan_overrides).length
+      ? { ...draft.scan_overrides } : null
+    draft.proposal = {
+      at: now(), by: 'ai', groups: proposalGroups,
+      ...(appliedOverrides ? { scan_overrides: appliedOverrides } : {}),
+    }
     draft.validation = { ok: true, errors: [], warnings }
     draft.status = 'proposed'
     draft.last_errors = []
@@ -499,12 +627,14 @@ export function createIntake({ settings, notify, tasks }) {
         warnings: perGroup.get(group.group_id) || [],
       })),
       warnings,
+      ...(appliedOverrides ? { scan_overrides: appliedOverrides } : {}),
     }
   }
 
   return {
-    open, saveUpload, scan, ask, state, pending, cancel, brief, submit,
+    open, saveUpload, scan, ask, state, pending, cancel, brief, rescan, submit,
     // 测试用
     _draftFile: DRAFT_FILE,
+    _cleanScanOverrides: cleanScanOverrides,
   }
 }

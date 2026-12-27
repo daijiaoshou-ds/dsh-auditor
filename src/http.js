@@ -44,10 +44,10 @@ const MIME = {
  * 安全边界只有一条：**不信任浏览器传来的路径**。下载只认 `state.json` 里登记过的
  * 产物（`resolveDownload`），上传只写进当前工作区的 `<ws>/uploads/`。
  */
-export function registerRoutes(ctx, { ops, settings, env, tasks, preview, intake }) {
+export function registerRoutes(ctx, { ops, settings, env, tasks, preview, intake, lab }) {
   const server = ctx.get('webServer')
   if (!server || typeof server.register !== 'function') return () => {}
-  const deps = { ops, settings, env, tasks, preview, intake }
+  const deps = { ops, settings, env, tasks, preview, intake, lab }
   return server.register({
     kind: 'prefix',
     path: ROUTE,
@@ -95,7 +95,7 @@ async function toNode(res, response) {
   res.end(body)
 }
 
-async function handle(ctx, { ops, settings, env, tasks, preview, intake }, request) {
+async function handle(ctx, { ops, settings, env, tasks, preview, intake, lab }, request) {
   const url = new URL(request.url, 'http://dsh.local')
   const route = url.pathname.slice(ROUTE.length).replace(/\/+$/, '') || '/'
   const method = (request.method || 'GET').toUpperCase()
@@ -147,6 +147,11 @@ async function handle(ctx, { ops, settings, env, tasks, preview, intake }, reque
       return json({ ok: true, env: await env.status(agent, { fresh }) })
     }
 
+    if (method === 'GET' && route === '/env/inventory') {
+      const fresh = url.searchParams.get('fresh') === '1'
+      return json({ ok: true, inventory: await env.inventory(agent, { fresh }) })
+    }
+
     if (method === 'GET' && route === '/env/task') {
       const id = param(url, 'id')
       // 不带 id＝问"现在有什么任务"：页面重新打开时用它接上还在装的那件
@@ -167,6 +172,41 @@ async function handle(ctx, { ops, settings, env, tasks, preview, intake }, reque
       return json({ ok: true, pending: list })
     }
 
+    // ── 实验区：一个功能目录一份方法；AI 与人的保存都直接覆盖生效，无人工审批/版本 ──
+    if (method === 'GET' && route === '/assets/list') {
+      return json({ ok: true, ...(await lab.listAssetLibrary(agent)) })
+    }
+    if (method === 'GET' && route === '/assets/view') {
+      return json({
+        ok: true,
+        asset: await lab.getAsset(agent, param(url, 'slug') || param(url, 'id')),
+      })
+    }
+    if (method === 'GET' && route === '/assets/run') {
+      return json({
+        ok: true,
+        run: await lab.getRunDetail(agent, {
+          run_id: param(url, 'run_id'),
+          slug: param(url, 'slug'),
+        }),
+      })
+    }
+    if (method === 'GET' && route === '/assets/download') {
+      const hit = await lab.downloadAsset(agent, {
+        slug: param(url, 'slug') || param(url, 'id'),
+        file: url.searchParams.get('file') || 'SKILL.md',
+      })
+      const data = readFileSync(hit.path)
+      return new Response(data, {
+        headers: {
+          'content-type': hit.type || 'application/octet-stream',
+          'content-length': String(data.length),
+          'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(hit.filename)}`,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        },
+      })
+    }
     if (method === 'GET' && route === '/download') {
       const hit = await ops.resolveDownload(
         { job_id: param(url, 'id'), key: param(url, 'key') },
@@ -205,7 +245,6 @@ async function handle(ctx, { ops, settings, env, tasks, preview, intake }, reque
     if (method === 'POST' && route === '/upload') {
       return json(await upload(request, settings, url, agent, intake))
     }
-
     if (method === 'POST') {
       const payload = await body(request)
       const who = resolveAgent(ctx, payload.sid || sid)
@@ -263,6 +302,9 @@ async function handle(ctx, { ops, settings, env, tasks, preview, intake }, reque
       if (route === '/env/start') {
         return json({ ok: true, task: await env.start(who, payload) })
       }
+      if (route === '/env/remove') {
+        return json({ ok: true, task: await env.remove(who, payload) })
+      }
       if (route === '/env/cancel') {
         return json({ ok: true, cancelled: env.cancel(payload.id) })
       }
@@ -291,6 +333,22 @@ async function handle(ctx, { ops, settings, env, tasks, preview, intake }, reque
       if (route === '/intake/cancel') {
         return json({ ok: true, ...(await intake.cancel(who, payload)) })
       }
+      if (route === '/assets/save') {
+        const saved = await lab.saveAssetHuman(who, payload)
+        return json({ ok: true, ...saved })
+      }
+      if (route === '/assets/archive') {
+        return json(await lab.archiveAsset(who, {
+          slug: payload.slug || payload.id, archived: payload.archived !== false,
+        }))
+      }
+      if (route === '/assets/run/delete') {
+        return json(await lab.deleteRun(who, {
+          run_id: payload.run_id || payload.id,
+          slug: payload.slug || '',
+        }))
+      }
+      if (route === '/assets/delete') return json(await lab.deleteAsset(who, payload.slug || payload.id))
       if (route === '/tasks/delete') {
         return json({ ok: true, removed: await tasks.remove(who, payload.id) })
       }

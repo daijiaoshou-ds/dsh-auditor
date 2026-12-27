@@ -310,6 +310,7 @@ window.__ModuleLoader__.load({
         envManual: '也可以单独装某一步（已经就绪的会跳过）',
         envCancel: '取消',
         envStop: '中止',
+        envNoCancel: '正在删除文件，这一步不能中途停止，请等它完成。',
         envCancelled: '已中止',
         envDo_python: '下载并安装 Python 3.13.5（约 28MB）',
         envDo_venv: '准备 venv：数据目录里创建；已有旧 venv 就改名迁过去（依赖不重装）',
@@ -317,6 +318,45 @@ window.__ModuleLoader__.load({
         envDo_nn: '安装模型版依赖（torch + transformers 等，按上面的模式与源）',
         envDo_model: '从 ModelScope 下载模型 daijiaoshou/hajishou-V2.0',
         envDo_all: '按顺序把缺的步骤装完（解释器 → venv → 依赖 → 模型，可以先离开页面）',
+        envManageTitle: '已安装内容管理',
+        envManageHint: '插件托管的组件可以删除，需要时再装回来；账和工作区不受影响。跑审计任务时先别删。',
+        envManageLoading: '正在读取组件和磁盘占用…',
+        envManageFailed: '读取组件信息失败：',
+        envManageTotal: '托管占用约 {size}',
+        envUsageNote: '基础依赖、模型依赖装在 venv 里，已计入其中',
+        envUsageNone: '当前没有插件托管的已安装内容',
+        envUsageExternal: '现在用的是开发版或外部环境（例如项目自己的 .venv、系统 Python）：插件只读取状态，不计算托管占用，也不提供删除。npm 安装版装到用户数据目录里的组件，才会在这里显示占用和删除/重装入口。',
+        envUsageEmpty: '还没有由插件托管的已安装内容；装好组件后，会在这里显示占用和管理入口。',
+        envRowRemoving: '正在删除…',
+        envRowInstalling: '正在安装…',
+        envRemovedDone: '已清理',
+        envMgr_python: 'Python 解释器',
+        envMgr_venv: '虚拟环境（venv）',
+        envMgr_base: '基础依赖',
+        envMgr_nn: '模型依赖',
+        envMgr_model: '模型文件',
+        envMgr_bge: '旧版基座模型（BGE）',
+        envMgrInstalled: '已安装',
+        envMgrPartial: '安装不完整',
+        envMgrLegacy: '旧版缓存',
+        envMgrMissing: '未安装',
+        envMgrSystem: '系统已有',
+        envMgrExternal: '外部环境',
+        envMgrInVenv: '计入 venv',
+        envMgrUnmanaged: '由系统或外部环境管理，这里不提供删除。',
+        envMgrInstall: '安装',
+        envMgrRepair: '补齐安装',
+        envMgrDelete: '删除',
+        envMgrConfirmDelete: '确认删除',
+        envMgrDeleteAsk: '确认永久删除「{name}」？',
+        envMgrDeleteFree: '约可释放 {size}。',
+        envMgrDeleteNoUndo: '删除后不可恢复，需要时可重新安装；账和任务不受影响。',
+        envMgrEffect_python: '会删除插件下载的 Python 解释器。',
+        envMgrEffect_venv: '虚拟环境里装的全部依赖包也会一起删除（包括模型依赖）；模型文件、账和任务保留。',
+        envMgrEffect_base: '会从虚拟环境中卸载基础依赖包；模型文件、模型依赖和任务保留。',
+        envMgrEffect_nn: '会从虚拟环境中卸载模型依赖（含 torch）；模型文件保留，之后可重新安装并选择 CPU/GPU。',
+        envMgrEffect_model: '会删除已下载的模型交付物；Python 虚拟环境和依赖包保留，下次使用需重新下载。',
+        envMgrEffect_bge: '会删除旧版环境安装的 BGE 基座模型缓存；当前版本推理不再需要它，只有重新训练时才可能用到。Python、venv、依赖和当前模型交付物保留。',
         back: '返回',
         sectionConfig: '配置',
         sectionFeature: '功能',
@@ -661,6 +701,7 @@ window.__ModuleLoader__.load({
         envManual: 'or install one step at a time (ready steps are skipped)',
         envCancel: 'Cancel',
         envStop: 'Abort',
+        envNoCancel: 'Files are being removed; this step cannot be stopped midway — please wait for it to finish.',
         envCancelled: 'Aborted',
         envDo_python: 'download and install Python 3.13.5 (~28MB)',
         envDo_venv: 'prepare the venv in the user data directory (an existing legacy one is renamed over, no reinstall)',
@@ -668,6 +709,45 @@ window.__ModuleLoader__.load({
         envDo_nn: 'install model packages (torch + transformers, per mode and index above)',
         envDo_model: 'download daijiaoshou/hajishou-V2.0 from ModelScope',
         envDo_all: 'run the missing steps in order (Python → venv → packages → model; you can leave this page)',
+        envManageTitle: 'Installed components',
+        envManageHint: 'Plugin-managed components can be deleted and reinstalled later; ledgers and workspaces are untouched. Do not remove anything while an audit task is running.',
+        envManageLoading: 'Reading components and disk usage…',
+        envManageFailed: 'Could not read components: ',
+        envManageTotal: 'Managed: about {size}',
+        envUsageNote: 'Base and model packages live inside the venv and are already counted there',
+        envUsageNone: 'No installed components are managed by the plugin',
+        envUsageExternal: 'This is the development or an external environment (such as the project’s own .venv or system Python). The plugin only reads its status; it does not count it as managed storage or delete it. Only components installed into the user data directory by the npm bundle appear here with delete/reinstall actions.',
+        envUsageEmpty: 'Nothing is installed under plugin management yet. Installed components will appear here with disk usage and management actions.',
+        envRowRemoving: 'Removing…',
+        envRowInstalling: 'Installing…',
+        envRemovedDone: 'Cleaned',
+        envMgr_python: 'Python interpreter',
+        envMgr_venv: 'Virtual environment (venv)',
+        envMgr_base: 'Base packages',
+        envMgr_nn: 'Model packages',
+        envMgr_model: 'Model files',
+        envMgr_bge: 'Legacy base model (BGE)',
+        envMgrInstalled: 'Installed',
+        envMgrPartial: 'Incomplete',
+        envMgrLegacy: 'Legacy cache',
+        envMgrMissing: 'Not installed',
+        envMgrSystem: 'System Python',
+        envMgrExternal: 'External environment',
+        envMgrInVenv: 'counted in venv',
+        envMgrUnmanaged: 'Managed by the system or another environment; cannot be deleted here.',
+        envMgrInstall: 'Install',
+        envMgrRepair: 'Complete install',
+        envMgrDelete: 'Delete',
+        envMgrConfirmDelete: 'Delete permanently',
+        envMgrDeleteAsk: 'Delete “{name}” permanently?',
+        envMgrDeleteFree: 'Frees about {size}.',
+        envMgrDeleteNoUndo: 'This cannot be undone; you can reinstall it later. Ledgers and tasks are kept.',
+        envMgrEffect_python: 'removes the Python interpreter downloaded by the plugin.',
+        envMgrEffect_venv: 'removes the venv and every package installed inside it (including model packages). Model files, ledgers and tasks are kept.',
+        envMgrEffect_base: 'uninstalls the base packages from the venv. Model files, model packages and tasks are kept.',
+        envMgrEffect_nn: 'uninstalls the model packages (including torch) from the venv. Model files are kept; reinstall CPU or GPU later.',
+        envMgrEffect_model: 'removes the downloaded model artifacts. Python, the venv and packages are kept; the model must be downloaded again.',
+        envMgrEffect_bge: 'removes the legacy BGE base-model cache installed by older versions. Current inference no longer needs it; only retraining may use it. Python, the venv, packages and the current model artifacts are kept.',
         back: 'Back',
         sectionConfig: 'Setup',
         sectionFeature: 'Features',
@@ -831,6 +911,11 @@ window.__ModuleLoader__.load({
             headers: { 'content-type': 'application/octet-stream' },
             body: file,
           }).then(read)
+        },
+        assetDownloadUrl(slug, file) {
+          return `${API}/assets/download${qs({
+            slug, file: file || 'SKILL.md', sid: getSessionId(),
+          })}`
         },
         downloadUrl(jobId, key) {
           return `${API}/download${qs({ id: jobId, key, sid: getSessionId() })}`
@@ -1597,15 +1682,6 @@ window.__ModuleLoader__.load({
 .jw-maphead{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:11px}
 .jw-unused{margin-top:12px;font-size:12.5px;line-height:1.7;color:var(--jw-dim)}
 .jw-unused b{font-weight:500;color:var(--jw-ink)}
-.jw-modes{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.jw-mode{display:flex;flex-direction:column;gap:3px;text-align:left;padding:12px 14px;
-  border-radius:14px;border:1px solid var(--jw-line);background:var(--jw-sunken);
-  color:var(--jw-ink);font:inherit;cursor:pointer;
-  transition:border-color .22s var(--jw-ease),box-shadow .22s var(--jw-ease)}
-.jw-mode strong{font-size:13.5px}
-.jw-mode:hover{border-color:var(--jw-line-strong)}
-.jw-mode.on{border-color:var(--jw-brand);background:var(--jw-brand-soft);
-  box-shadow:0 0 0 3px var(--jw-brand-soft)}
 .jw-step-title{font-weight:600;font-size:13px}
 .jw-step-hint{font-size:12px;line-height:1.5;color:var(--jw-warn)}
 .jw-confirm{display:flex;gap:8px;align-items:center;flex-wrap:wrap;
@@ -1639,6 +1715,110 @@ window.__ModuleLoader__.load({
   gap:4px 12px;align-items:baseline;padding:5px 0;border-bottom:1px solid var(--jw-line);
   font-size:13px}
 .jw-env-row:last-child{border-bottom:0}
+
+/* ──  环境配置页：组件清单、占用条、安装选项、任务条  ─────────────── */
+.jw-mgr-head{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.jw-mgr-head-main{min-width:210px;flex:1}
+.jw-mgr-head .jw-section{margin-top:0;margin-bottom:4px}
+/* 占用：数字一行、条一行、图例一行。只画真占了盘的托管组件，依赖包不重复计 */
+.jw-usage{margin:2px 0 12px;padding:10px 12px;border-radius:12px;
+  background:var(--jw-sunken);border:1px solid var(--jw-line)}
+.jw-usage-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.jw-usage-total{font-size:13px;font-weight:600;color:var(--jw-ink)}
+.jw-usage-bar{display:flex;gap:2px;height:8px;margin-top:8px;border-radius:999px;
+  overflow:hidden;background:color-mix(in srgb,var(--jw-ink) 6%,transparent)}
+.jw-usage-seg{height:100%;min-width:4px;flex-basis:0;border-radius:2px;background:var(--jw-brand)}
+.jw-usage-seg.venv,.jw-usage-legend i.venv{background:var(--jw-brand-2)}
+.jw-usage-seg.model,.jw-usage-legend i.model{
+  background:color-mix(in srgb,#8a63c9 88%,var(--jw-ink) 12%)}
+.jw-usage-seg.bge,.jw-usage-legend i.bge{
+  background:color-mix(in srgb,#c78933 88%,var(--jw-ink) 12%)}
+.jw-usage-empty{margin-top:6px;line-height:1.65}
+.jw-usage-legend{display:flex;flex-wrap:wrap;gap:3px 14px;margin-top:8px;
+  font-size:12px;line-height:1.6;color:var(--jw-dim)}
+.jw-usage-legend>span{display:inline-flex;align-items:center;gap:5px}
+.jw-usage-legend i{width:7px;height:7px;border-radius:2px;flex:none;background:var(--jw-brand)}
+.jw-usage-legend b{font-weight:500;color:var(--jw-ink);font-variant-numeric:tabular-nums}
+.jw-mgr-list{display:flex;flex-direction:column;gap:8px}
+.jw-mgr-row{border:1px solid var(--jw-line);border-radius:12px;padding:10px 12px;
+  background:var(--jw-surface);transition:border-color .2s var(--jw-ease),background .2s var(--jw-ease)}
+.jw-mgr-row.off{background:var(--jw-sunken)}
+/* 正在动的那一行整行提起来：别让人再去页面另一头找进度 */
+.jw-mgr-row.active{border-color:color-mix(in srgb,var(--jw-brand) 42%,var(--jw-line));
+  box-shadow:0 0 0 3px var(--jw-brand-soft)}
+.jw-mgr-main{display:flex;align-items:flex-start;gap:10px}
+.jw-mgr-icon{width:28px;height:28px;flex:none;border-radius:9px;display:flex;align-items:center;
+  justify-content:center;color:var(--jw-dim);background:var(--jw-sunken);
+  border:1px solid var(--jw-line)}
+.jw-mgr-icon.on{color:var(--jw-brand);background:var(--jw-brand-soft);
+  border-color:color-mix(in srgb,var(--jw-brand) 16%,var(--jw-line))}
+.jw-mgr-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.jw-mgr-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.jw-mgr-name{font-size:13.5px;font-weight:650;color:var(--jw-ink)}
+.jw-tag.busy{gap:5px;color:var(--jw-brand);
+  border-color:color-mix(in srgb,var(--jw-brand) 34%,transparent);background:var(--jw-brand-soft)}
+.jw-mgr-detail{font-size:12.5px;line-height:1.55;color:var(--jw-dim);overflow-wrap:anywhere}
+.jw-mgr-path{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);
+  font-size:11.5px;line-height:1.5;color:var(--jw-dim);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jw-mgr-meta{font-size:12px;line-height:1.5;color:var(--jw-dim)}
+.jw-mgr-block,.jw-mgr-note{display:flex;align-items:flex-start;gap:5px;
+  font-size:12px;line-height:1.5;margin-top:2px}
+.jw-mgr-block{color:var(--jw-warn)}
+.jw-mgr-note{color:var(--jw-dim)}
+.jw-mgr-block>.jw-icon,.jw-mgr-note>.jw-icon{margin-top:2px}
+.jw-mgr-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;flex:none}
+.jw-mgr-actions .jw-btn{min-height:30px;padding:4px 11px;font-size:12.5px}
+/* 行里的「删除」是入口不是决定：平时安静，展开的确认框才是红的 */
+.jw-btn-quiet{color:var(--jw-dim);background:transparent;border-color:var(--jw-line)}
+.jw-btn-quiet:hover:enabled{color:var(--jw-bad);
+  border-color:color-mix(in srgb,var(--jw-bad) 38%,transparent);
+  background:color-mix(in srgb,var(--jw-bad) 7%,transparent)}
+.jw-mgr-confirm{margin-top:9px;margin-left:38px;align-items:flex-start}
+.jw-mgr-confirm.danger{border-style:solid;
+  border-color:color-mix(in srgb,var(--jw-bad) 34%,var(--jw-line));
+  background:color-mix(in srgb,var(--jw-bad) 5%,var(--jw-surface))}
+.jw-mgr-confirm-text{display:flex;flex-direction:column;gap:2px;flex:1;min-width:180px;line-height:1.55}
+.jw-mgr-confirm-text .warn{color:var(--jw-warn)}
+/* 安装选项压成一行：模式只决定 torch 装哪种轮子（122MB / 2.4GB） */
+.jw-opts{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap}
+.jw-opts-label{font-size:12.5px;color:var(--jw-dim)}
+.jw-seg{display:inline-flex;gap:2px;padding:2px;border-radius:10px;
+  background:var(--jw-sunken);border:1px solid var(--jw-line)}
+.jw-seg-item{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:12.5px;
+  padding:4px 10px;border:0;border-radius:8px;background:transparent;color:var(--jw-dim);
+  cursor:pointer;white-space:nowrap;
+  transition:background .2s var(--jw-ease),color .2s var(--jw-ease)}
+.jw-seg-item strong{font-weight:600}
+.jw-seg-item:hover:enabled{color:var(--jw-ink)}
+.jw-seg-item.on{background:var(--jw-surface);color:var(--jw-ink);
+  box-shadow:0 1px 2px color-mix(in srgb,var(--jw-ink) 8%,transparent)}
+.jw-seg-item:disabled{opacity:.5;cursor:not-allowed}
+.jw-seg-dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--jw-line-strong)}
+.jw-seg-dot.on{background:var(--jw-good)}
+.jw-opts-hint{display:flex;align-items:center;gap:8px;margin-top:7px}
+.jw-envhint{margin:0 0 12px}
+.jw-envblock{margin-bottom:12px}
+.jw-env-repo{margin-top:3px;opacity:.85;overflow-wrap:anywhere}
+/* 任务条粘在主区顶上：删除是在页面下半截点的，反馈得跟着人走 */
+.jw-taskbar{position:sticky;top:8px;z-index:3;display:flex;align-items:center;gap:10px;
+  flex-wrap:wrap;padding:10px 14px;border-radius:12px;background:var(--jw-surface);
+  border:1px solid color-mix(in srgb,var(--jw-brand) 30%,var(--jw-line));
+  box-shadow:var(--jw-overlay)}
+.jw-taskbar-icon{width:26px;height:26px;flex:none;border-radius:8px;display:flex;
+  align-items:center;justify-content:center;color:var(--jw-brand);background:var(--jw-brand-soft)}
+.jw-taskbar-text{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
+.jw-taskbar-text strong{font-size:13px;font-weight:650}
+.jw-taskbar-log{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);
+  font-size:11.5px;color:var(--jw-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jw-taskbar-note{max-width:44%}
+.jw-terminal-empty{padding:12px;font-size:12.5px;color:var(--jw-dim)}
+@media (max-width:680px){
+  .jw-mgr-main{flex-wrap:wrap}
+  .jw-mgr-actions{width:100%;justify-content:flex-start;padding-left:38px}
+  .jw-mgr-confirm{margin-left:0}
+  .jw-taskbar-note{max-width:100%}
+}
 
 /* ──  复核表：表头吸附、按内容自适应，不锁列宽  ───────────────────
    锁了就会顶出卡片（格子有 padding，算不准）。只保两件必须的：
@@ -1906,22 +2086,6 @@ window.__ModuleLoader__.load({
 .jw-unused{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .jw-unused-hint{flex-basis:100%;color:var(--jw-dim)}
 
-/* ──  环境配置页：纵向步骤条、模式卡图标  ─────────────────────────── */
-.jw-vsteps{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column}
-.jw-vstep{position:relative;display:flex;gap:var(--jw-s4);padding:0 0 14px}
-.jw-vstep:last-child{padding-bottom:0}
-.jw-vstep-node{width:22px;height:22px;flex:none;border-radius:50%;display:flex;
-  align-items:center;justify-content:center;font-size:var(--jw-fs-11);
-  font-weight:var(--jw-fw-semibold);border:1.5px solid var(--jw-line-strong);
-  background:var(--jw-surface);color:var(--jw-dim)}
-.jw-vstep.ok .jw-vstep-node{border-color:color-mix(in srgb,var(--jw-good) 45%,transparent);
-  background:var(--jw-good-soft);color:var(--jw-good)}
-.jw-vstep-conn{position:absolute;left:10.5px;top:26px;bottom:2px;width:1px;
-  background:var(--jw-line-strong)}
-.jw-vstep.ok .jw-vstep-conn{background:color-mix(in srgb,var(--jw-good) 35%,transparent)}
-.jw-vstep-body{min-width:0;display:flex;flex-direction:column;gap:2px}
-.jw-mode-head{display:flex;align-items:center;gap:7px}
-.jw-mode-head>.jw-icon{color:var(--jw-brand)}
 /* ──  色彩重音：品牌徽标、背景晕染、状态色上结构  ─────────────────── */
 /* 页头：徽标 + 一条带品牌味的底线 */
 .jw-head-brand{display:flex;align-items:center;gap:11px;min-width:0}
@@ -2035,7 +2199,454 @@ window.__ModuleLoader__.load({
 .jw-env.jw-env-compact>header{margin-bottom:0}
 .jw-env-sum{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,monospace);
   font-size:12.5px;color:var(--jw-dim);white-space:nowrap;overflow:hidden;
-  text-overflow:ellipsis;min-width:0}`
+  text-overflow:ellipsis;min-width:0}
+
+/* ── 定制实验：与固定资料/功能卡片分开的一套冷色实验台 ── */
+.jw-lab{overflow:auto;background:
+  radial-gradient(1100px 380px at 8% -8%,color-mix(in srgb,#6366f1 11%,transparent),transparent 68%),
+  var(--dsw-alias-bg-base)}
+.jw-lab-head{background:color-mix(in srgb,var(--dsw-alias-bg-base) 90%,transparent);
+  backdrop-filter:blur(12px);position:sticky;top:0;z-index:4}
+.jw-lab-badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:650;
+  letter-spacing:.06em;text-transform:uppercase;border-radius:999px;padding:3px 9px;
+  color:color-mix(in srgb,#4338ca 80%,var(--jw-ink));background:color-mix(in srgb,#6366f1 11%,transparent);
+  border:1px solid color-mix(in srgb,#6366f1 24%,var(--jw-line))}
+.jw-mode-nav{display:inline-flex;padding:3px;gap:2px;border-radius:11px;background:var(--jw-sunken);
+  border:1px solid var(--jw-line);flex-wrap:wrap}
+.jw-mode-btn{font:inherit;font-size:12.5px;border:0;background:transparent;color:var(--jw-dim);
+  padding:6px 11px;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+.jw-mode-btn:hover{color:var(--jw-ink)}
+.jw-mode-btn.on{background:var(--jw-surface);color:var(--jw-ink);font-weight:600;box-shadow:var(--jw-shadow)}
+.jw-mode-btn.lab.on{color:color-mix(in srgb,#4338ca 85%,var(--jw-ink))}
+.jw-lab-wrap{width:100%;max-width:1360px;margin:0 auto;padding:24px 26px 54px;box-sizing:border-box}
+.jw-lab-hero{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(280px,.65fr);gap:24px;
+  padding:30px 32px;border-radius:20px;border:1px solid color-mix(in srgb,#6366f1 20%,var(--jw-line));
+  background:linear-gradient(125deg,color-mix(in srgb,#6366f1 11%,var(--jw-surface)),var(--jw-surface) 58%);
+  box-shadow:var(--jw-lift);margin-bottom:22px}
+.jw-lab-hero h1{margin:8px 0 9px;font-size:28px;line-height:1.28;letter-spacing:-.025em;font-weight:680}
+.jw-lab-hero p{margin:0;color:var(--jw-dim);font-size:13.5px;max-width:650px;line-height:1.8}
+.jw-lab-route{display:grid;gap:9px;align-content:center}
+.jw-lab-route-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:11px;
+  background:color-mix(in srgb,var(--jw-surface) 75%,transparent);border:1px solid var(--jw-line);font-size:12.5px}
+.jw-lab-route-num{width:22px;height:22px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;
+  font:12px var(--ds-font-family-code,ui-monospace,monospace);font-weight:700;color:#4338ca;
+  background:color-mix(in srgb,#6366f1 14%,transparent);flex:none}
+.jw-lab-section{margin:24px 0 10px;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.jw-lab-section h3{margin:0;font-size:15px;font-weight:640;letter-spacing:-.01em}
+.jw-lab-section .jw-count{margin-left:2px}
+.jw-lab-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(295px,1fr));gap:13px}
+.jw-lab-card{position:relative;text-align:left;background:var(--jw-surface);border:1px solid var(--jw-line);
+  border-radius:15px;padding:17px 18px;box-shadow:var(--jw-shadow);transition:.16s ease}
+button.jw-lab-card{font:inherit;color:inherit;cursor:pointer;display:flex;flex-direction:column;gap:8px;min-height:142px}
+button.jw-lab-card:hover{transform:translateY(-1px);border-color:color-mix(in srgb,#6366f1 36%,var(--jw-line));box-shadow:var(--jw-lift)}
+.jw-lab-card h3{margin:0;font-size:15px;line-height:1.4;font-weight:640}
+.jw-lab-card p{margin:0;color:var(--jw-dim);font-size:12.5px;line-height:1.65;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.jw-lab-card-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:4px;
+  font-size:11.5px;color:var(--jw-dim)}
+.jw-lab-panel{background:var(--jw-surface);border:1px solid var(--jw-line);border-radius:16px;padding:20px 22px;
+  box-shadow:var(--jw-shadow);margin-bottom:15px}
+.jw-lab-panel>header{display:flex;align-items:flex-start;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.jw-lab-panel h3{margin:0;font-size:15.5px;font-weight:640}
+.jw-lab-panel .jw-lab-kicker{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--jw-dim);margin-bottom:3px}
+.jw-lab-goal{font-size:14px;line-height:1.8;white-space:pre-wrap;margin:0}
+.jw-lab-empty{padding:20px;text-align:center;border:1px dashed var(--jw-line-strong);border-radius:13px;
+  color:var(--jw-dim);font-size:12.5px;line-height:1.8;background:var(--jw-sunken)}
+.jw-lab-path{font:11.5px/1.6 var(--ds-font-family-code,ui-monospace,monospace);color:var(--jw-dim);
+  word-break:break-all;background:var(--jw-sunken);padding:7px 9px;border-radius:8px}
+.jw-lab-source{display:flex;gap:9px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--jw-line)}
+.jw-lab-source:last-child{border-bottom:0}
+.jw-lab-source-icon{width:27px;height:27px;border-radius:8px;background:var(--jw-sunken);display:inline-flex;
+  align-items:center;justify-content:center;flex:none;color:var(--jw-dim)}
+.jw-lab-source-name{font-size:13px;font-weight:560;word-break:break-all}
+.jw-lab-source-meta{font-size:11px;color:var(--jw-dim);margin-top:2px;word-break:break-all}
+.jw-lab-drop{padding:12px 14px;border:1px dashed color-mix(in srgb,#6366f1 35%,var(--jw-line));border-radius:11px;
+  background:color-mix(in srgb,#6366f1 4%,transparent);font-size:12.5px;color:var(--jw-dim);line-height:1.7}
+.jw-lab-critical{padding:8px 0;border-top:1px solid var(--jw-line)}
+.jw-lab-critical:first-of-type{margin-top:9px}
+.jw-lab-status{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:3px 9px;
+  font-size:11.5px;font-weight:600;white-space:nowrap;background:var(--jw-sunken);color:var(--jw-dim)}
+.jw-lab-status.good{color:var(--jw-good);background:var(--jw-good-soft)}
+.jw-lab-status.warn{color:var(--jw-warn);background:var(--jw-warn-soft)}
+.jw-lab-status.bad{color:var(--jw-bad);background:var(--jw-bad-soft)}
+.jw-lab-status.brand{color:color-mix(in srgb,#4338ca 85%,var(--jw-ink));background:color-mix(in srgb,#6366f1 11%,transparent)}
+.jw-lab-crit{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;padding:10px 0;border-top:1px solid var(--jw-line)}
+.jw-lab-crit:first-child{border-top:0;padding-top:0}
+.jw-lab-crit-id{font:11.5px var(--ds-font-family-code,ui-monospace,monospace);font-weight:650;color:var(--jw-dim)}
+.jw-lab-crit-statement{font-size:13px;line-height:1.65}
+.jw-lab-crit-detail{grid-column:1/-1;color:var(--jw-dim);font-size:12px;line-height:1.65}
+.jw-lab-samples{grid-column:1/-1;margin:2px 0 0;padding:7px 10px;background:var(--jw-bad-soft);border-radius:8px;
+  color:var(--jw-bad);font:11.5px/1.65 var(--ds-font-family-code,ui-monospace,monospace);white-space:pre-wrap;word-break:break-word}
+.jw-lab-tag{display:inline-flex;border-radius:6px;padding:1px 6px;font-size:11px;background:var(--jw-sunken);color:var(--jw-dim);margin-left:5px}
+.jw-lab-sub{margin-bottom:12px}
+.jw-lab-sub:last-child{margin-bottom:0}
+.jw-lab-subhead{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.jw-lab-subhead strong{font-size:14px}
+.jw-lab-lesson{padding:12px 14px;border:1px solid var(--jw-line);border-radius:12px;background:var(--jw-surface)}
+.jw-lab-lesson+.jw-lab-lesson{margin-top:8px}
+.jw-lab-lesson p{margin:4px 0 0;font-size:12.5px;line-height:1.7;color:var(--jw-dim)}
+.jw-lab-inline{display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap}
+@media(max-width:780px){.jw-lab-hero{grid-template-columns:1fr;padding:23px 20px}.jw-lab-hero h1{font-size:23px}
+  .jw-lab-wrap{padding:16px 13px 42px}.jw-lab-panel{padding:16px}.jw-lab-crit{grid-template-columns:1fr}}
+/* ── 定制实验：阶段条、下一步、结论卡、版本切换 ─────────────────────── */
+/* 有实验之后引导收成一条：它每屏都占三分之一，说的还是同一件事 */
+.jw-lab-strip{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;
+  border-radius:12px;border:1px solid color-mix(in srgb,#6366f1 20%,var(--jw-line));
+  background:color-mix(in srgb,#6366f1 5%,var(--jw-surface));margin-bottom:18px}
+.jw-lab-strip-text{font-size:12.5px;color:var(--jw-dim);line-height:1.6}
+.jw-lab-hero-note{grid-column:1/-1;margin-top:2px;padding:10px 12px;border-radius:11px;
+  border:1px dashed color-mix(in srgb,#6366f1 32%,var(--jw-line));
+  background:color-mix(in srgb,#6366f1 4%,transparent);font-size:12.5px;color:var(--jw-dim);line-height:1.7}
+.jw-lab-filters{display:inline-flex;gap:6px;flex-wrap:wrap}
+.jw-lab-filter{display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:12.5px;
+  padding:4px 10px;border-radius:999px;border:1px solid var(--jw-line);background:var(--jw-surface);
+  color:var(--jw-dim);cursor:pointer;
+  transition:border-color .2s var(--jw-ease),color .2s var(--jw-ease),background .2s var(--jw-ease)}
+.jw-lab-filter:hover{color:var(--jw-ink);border-color:var(--jw-line-strong)}
+.jw-lab-filter.on{color:color-mix(in srgb,#4338ca 85%,var(--jw-ink));font-weight:600;
+  border-color:color-mix(in srgb,#6366f1 38%,var(--jw-line));
+  background:color-mix(in srgb,#6366f1 10%,transparent)}
+.jw-lab-filter-n{font-size:11px;opacity:.75;font-variant-numeric:tabular-nums}
+.jw-lab-card-top{display:flex;align-items:center;gap:8px}
+/* 该人判断的卡片整张提一层：按时间排的卡片里，它不该和别的长得一样 */
+.jw-lab-card.mine{border-color:color-mix(in srgb,#6366f1 34%,var(--jw-line));
+  background:linear-gradient(180deg,color-mix(in srgb,#6366f1 7%,var(--jw-surface)),var(--jw-surface) 48%)}
+/* 阶段条：五个节点，done / current / bad / todo；mini 只画点，给列表卡片用 */
+.jw-lab-rail{list-style:none;display:flex;align-items:center;margin:12px 0 0;padding:0}
+.jw-lab-rail-node{display:flex;align-items:center;gap:6px;flex:1;min-width:0}
+.jw-lab-rail-node::after{content:'';flex:1;height:1px;margin:0 8px;background:var(--jw-line-strong)}
+.jw-lab-rail-node:last-child::after{display:none}
+.jw-lab-rail-node.done::after{background:color-mix(in srgb,var(--jw-good) 35%,transparent)}
+.jw-lab-rail-dot{width:20px;height:20px;flex:none;border-radius:50%;display:inline-flex;align-items:center;
+  justify-content:center;border:1.5px solid var(--jw-line-strong);background:var(--jw-surface);color:var(--jw-dim)}
+.jw-lab-rail-node.done .jw-lab-rail-dot{border-color:color-mix(in srgb,var(--jw-good) 45%,transparent);
+  background:var(--jw-good-soft);color:var(--jw-good)}
+.jw-lab-rail-node.bad .jw-lab-rail-dot{border-color:color-mix(in srgb,var(--jw-bad) 45%,transparent);
+  background:var(--jw-bad-soft);color:var(--jw-bad)}
+.jw-lab-rail-node.current .jw-lab-rail-dot{border-color:color-mix(in srgb,#6366f1 55%,transparent);
+  background:color-mix(in srgb,#6366f1 12%,transparent);color:color-mix(in srgb,#4338ca 85%,var(--jw-ink))}
+.jw-lab-rail-label{font-size:12px;color:var(--jw-dim);white-space:nowrap}
+.jw-lab-rail-node.current .jw-lab-rail-label{color:var(--jw-ink);font-weight:600}
+.jw-lab-rail-node.bad .jw-lab-rail-label{color:var(--jw-bad)}
+.jw-lab-rail.mini{margin:0}
+.jw-lab-rail.mini .jw-lab-rail-label{display:none}
+.jw-lab-rail.mini .jw-lab-rail-node{flex:0 0 auto}
+.jw-lab-rail.mini .jw-lab-rail-node::after{width:9px;flex:none;margin:0 3px}
+.jw-lab-rail.mini .jw-lab-rail-dot{width:15px;height:15px;border-width:1.2px}
+/* 接下来该谁做什么：整个页面的主线索，别让人自己从状态词里猜 */
+.jw-lab-next{display:flex;align-items:flex-start;gap:8px;margin-top:12px;padding:9px 11px;
+  border-radius:10px;font-size:12.5px;line-height:1.6;background:var(--jw-sunken);
+  border:1px solid var(--jw-line);color:var(--jw-dim)}
+.jw-lab-next-who{flex:none;font-size:11px;font-weight:650;padding:1px 7px;border-radius:999px;
+  background:var(--jw-surface);border:1px solid var(--jw-line-strong);color:var(--jw-dim)}
+.jw-lab-next.you{background:color-mix(in srgb,#6366f1 8%,var(--jw-surface));color:var(--jw-ink);
+  border-color:color-mix(in srgb,#6366f1 28%,var(--jw-line))}
+.jw-lab-next.you .jw-lab-next-who{color:color-mix(in srgb,#4338ca 85%,var(--jw-ink));
+  border-color:color-mix(in srgb,#6366f1 40%,transparent);background:color-mix(in srgb,#6366f1 12%,transparent)}
+.jw-lab-next.platform{background:var(--jw-bad-soft);border-color:color-mix(in srgb,var(--jw-bad) 28%,var(--jw-line))}
+.jw-lab-next.platform .jw-lab-next-who{color:var(--jw-bad);border-color:color-mix(in srgb,var(--jw-bad) 40%,transparent)}
+.jw-lab-card .jw-lab-next{margin-top:2px;padding:7px 9px;font-size:12px}
+/* 结论卡：状态、走到哪一步、该谁做、这一版的交付件都在第一屏 */
+.jw-lab-verdict{border-color:color-mix(in srgb,#6366f1 24%,var(--jw-line))}
+.jw-lab-name{margin:3px 0 8px;font-size:20px;line-height:1.35;font-weight:660;letter-spacing:-.01em}
+.jw-lab-goal.clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.jw-lab-meta{display:flex;flex-wrap:wrap;gap:5px;margin-top:11px}
+.jw-lab-meta .jw-lab-tag{margin-left:0}
+.jw-lab-deliver{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;
+  padding-top:12px;border-top:1px solid var(--jw-line)}
+.jw-lab-deliver-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.jw-lab-deliver-text strong{font-size:13px;font-weight:650}
+.jw-lab-issues{border-color:color-mix(in srgb,var(--jw-bad) 28%,var(--jw-line))}
+/* 版本切换：默认看最新一版，旧版也能翻——每版各摊一遍准则会把页面撑爆 */
+.jw-lab-vers{display:inline-flex;gap:4px;flex-wrap:wrap}
+.jw-lab-ver{display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:12px;
+  padding:3px 9px;border-radius:999px;border:1px solid var(--jw-line);background:var(--jw-sunken);
+  color:var(--jw-dim);cursor:pointer}
+.jw-lab-ver:hover{color:var(--jw-ink)}
+.jw-lab-ver.on{background:var(--jw-surface);color:var(--jw-ink);font-weight:600;
+  border-color:color-mix(in srgb,#6366f1 40%,var(--jw-line));box-shadow:var(--jw-shadow)}
+.jw-lab-ver-dot{width:6px;height:6px;border-radius:50%;background:var(--jw-line-strong)}
+.jw-lab-ver-dot.good{background:var(--jw-good)}
+.jw-lab-ver-dot.warn{background:var(--jw-warn)}
+.jw-lab-ver-dot.bad{background:var(--jw-bad)}
+.jw-lab-ver-dot.brand{background:#6366f1}
+.jw-lab-counts{display:flex;flex-wrap:wrap;gap:4px 12px;margin:2px 0 6px;font-size:12px;color:var(--jw-dim)}
+.jw-lab-counts .good{color:var(--jw-good)}
+.jw-lab-counts .bad{color:var(--jw-bad);font-weight:600}
+.jw-lab-counts .warn{color:var(--jw-warn)}
+.jw-lab-counts .brand{color:color-mix(in srgb,#4338ca 85%,var(--jw-ink));font-weight:600}
+.jw-lab-crit.review{background:color-mix(in srgb,#6366f1 5%,transparent);
+  border-radius:10px;padding-left:10px;padding-right:10px}
+.jw-lab-crit-you{grid-column:1/-1;font-size:12px;line-height:1.6;
+  color:color-mix(in srgb,#4338ca 80%,var(--jw-ink))}
+.jw-lab-tech{margin-top:10px}
+.jw-lab-tech-body{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+/* 删除放最后：默认只摆一个按钮，真要删再展开说清楚删掉什么 */
+.jw-lab-danger{display:flex;justify-content:flex-end;margin-top:4px}
+.jw-lab-danger-box{display:flex;align-items:center;gap:10px;flex-wrap:wrap;width:100%;
+  padding:12px 14px;border-radius:12px;border:1px solid color-mix(in srgb,var(--jw-bad) 30%,var(--jw-line));
+  background:color-mix(in srgb,var(--jw-bad) 5%,var(--jw-surface))}
+.jw-lab-danger-text{display:flex;flex-direction:column;gap:2px;flex:1;min-width:200px;line-height:1.6}
+    /* ── 实验区：一个功能目录一份方法；编辑/停用/删除都是可见的人工动作 ── */
+.jw-assets-stats{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:15px}
+.jw-assets-layout{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);gap:16px;align-items:start}
+.jw-asset-list{display:flex;flex-direction:column;gap:9px;max-height:calc(100vh - 150px);overflow:auto;padding:2px 3px 8px 1px}
+.jw-asset-card{font:inherit;color:inherit;text-align:left;width:100%;padding:14px 15px;border-radius:14px;
+  background:var(--jw-surface);border:1px solid var(--jw-line);cursor:pointer;box-shadow:var(--jw-shadow);
+  display:flex;flex-direction:column;gap:7px;transition:.15s ease}
+.jw-asset-card:hover{border-color:color-mix(in srgb,#6366f1 35%,var(--jw-line));transform:translateY(-1px)}
+.jw-asset-card.on{border-color:color-mix(in srgb,#6366f1 50%,var(--jw-line));
+  background:linear-gradient(145deg,color-mix(in srgb,#6366f1 8%,var(--jw-surface)),var(--jw-surface) 70%)}
+.jw-asset-card h3{margin:0;font-size:14.5px;line-height:1.45;font-weight:650}
+.jw-asset-card p{margin:0;color:var(--jw-dim);font-size:12px;line-height:1.65;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.jw-asset-card-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--jw-dim)}
+.jw-asset-status{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:3px 8px;
+  font-size:11px;font-weight:650;white-space:nowrap;background:var(--jw-sunken);color:var(--jw-dim)}
+.jw-asset-status.draft{color:#8a5a00;background:color-mix(in srgb,#f59e0b 15%,var(--jw-surface))}
+.jw-asset-status.confirmed{color:var(--jw-good);background:var(--jw-good-soft)}
+.jw-asset-status.active{color:var(--jw-good);background:var(--jw-good-soft)}
+.jw-asset-status.reconfirm{color:#8a5a00;background:color-mix(in srgb,#f59e0b 13%,var(--jw-surface))}
+.jw-asset-status.archived{color:var(--jw-dim);background:var(--jw-sunken)}
+.jw-asset-detail{min-width:0}
+.jw-asset-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:12px 0 4px}
+.jw-asset-versions{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}
+.jw-asset-ver{font:inherit;font-size:11.5px;padding:4px 9px;border-radius:999px;border:1px solid var(--jw-line);
+  background:var(--jw-sunken);color:var(--jw-dim);cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+.jw-asset-ver.on{background:var(--jw-surface);color:var(--jw-ink);font-weight:650;
+  border-color:color-mix(in srgb,#6366f1 42%,var(--jw-line));box-shadow:var(--jw-shadow)}
+.jw-asset-block+.jw-asset-block{margin-top:19px;padding-top:17px;border-top:1px solid var(--jw-line)}
+.jw-asset-kicker{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--jw-dim);margin-bottom:4px}
+.jw-asset-block h4{margin:0 0 8px;font-size:14px;font-weight:650}
+.jw-asset-text{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.82;color:var(--jw-ink)}
+.jw-asset-muted{color:var(--jw-dim);font-size:12px;line-height:1.7}
+.jw-asset-spec{display:grid;gap:11px}
+.jw-asset-tablecard{border:1px solid var(--jw-line);border-radius:12px;overflow:hidden;background:var(--jw-sunken)}
+.jw-asset-tablecard-head{padding:10px 12px;background:var(--jw-surface);border-bottom:1px solid var(--jw-line)}
+.jw-asset-tablecard-head strong{font-size:13px}
+.jw-asset-tablecard-head .jw-asset-muted{margin-top:2px}
+.jw-asset-cols{width:100%;border-collapse:collapse;font-size:12px}
+.jw-asset-cols th,.jw-asset-cols td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--jw-line);vertical-align:top}
+.jw-asset-cols th{font-weight:600;color:var(--jw-dim);background:var(--jw-surface)}
+.jw-asset-cols tr:last-child td{border-bottom:0}
+.jw-asset-code{font:11px var(--ds-font-family-code,ui-monospace,monospace);color:var(--jw-dim)}
+.jw-asset-form{display:grid;gap:15px}
+.jw-asset-grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.jw-asset-field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.jw-asset-field>span{font-size:12px;font-weight:650;color:var(--jw-ink)}
+.jw-asset-field small{font-size:11px;color:var(--jw-dim);line-height:1.55}
+.jw-asset-input{font:inherit;font-size:13px;line-height:1.65;color:var(--jw-ink);background:var(--jw-surface);
+  border:1px solid var(--jw-line-strong);border-radius:9px;padding:8px 10px;box-sizing:border-box;width:100%}
+.jw-asset-input:focus{outline:2px solid color-mix(in srgb,#6366f1 35%,transparent);outline-offset:1px;
+  border-color:color-mix(in srgb,#6366f1 55%,var(--jw-line))}
+textarea.jw-asset-input{resize:vertical;min-height:86px;font-family:inherit}
+textarea.jw-asset-code-input{font:12px/1.65 var(--ds-font-family-code,ui-monospace,monospace);min-height:190px;white-space:pre;overflow:auto}
+.jw-asset-form-foot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;position:sticky;bottom:0;
+  padding:11px 0 3px;background:linear-gradient(transparent,var(--jw-surface) 28%)}
+.jw-asset-provenance{font:11.5px/1.7 var(--ds-font-family-code,ui-monospace,monospace);color:var(--jw-dim);
+  padding:8px 10px;background:var(--jw-sunken);border-radius:8px;word-break:break-word}
+/* ── 运行记录：每次运行现场按运行ID展示，可查看详情、删除；未归属运行也在实验区首页管理 ── */
+.jw-run-panel{margin-top:16px}
+.jw-run-head{display:flex;align-items:flex-start;gap:8px 12px;flex-wrap:wrap;margin-bottom:12px}
+.jw-run-titlebar{display:flex;align-items:center;gap:8px}
+.jw-run-head h3{margin:0;font-size:15.5px;font-weight:650}
+.jw-run-count{font-size:11.5px;color:var(--jw-dim);padding:2px 8px;border-radius:999px;background:var(--jw-sunken);font-variant-numeric:tabular-nums}
+.jw-run-hint{flex:1 1 100%;margin:0;color:var(--jw-dim);font-size:12px;line-height:1.7}
+.jw-run-list{display:grid;gap:10px}
+.jw-run-empty{padding:18px;text-align:center;border:1px dashed var(--jw-line-strong);border-radius:12px;color:var(--jw-dim);font-size:12.5px;line-height:1.7}
+.jw-run-card{border:1px solid var(--jw-line);border-radius:13px;padding:12px 14px;background:var(--jw-sunken);min-width:0}
+.jw-run-card.open{border-color:color-mix(in srgb,#6366f1 38%,var(--jw-line));background:var(--jw-surface)}
+.jw-run-card-head{display:flex;gap:8px 12px;align-items:flex-start;flex-wrap:wrap;justify-content:space-between}
+.jw-run-card-title{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+.jw-run-card-title strong{font-size:13.5px;font-weight:650;overflow-wrap:anywhere}
+.jw-run-delivered{font-size:10.5px;font-weight:600;color:var(--jw-good);background:var(--jw-good-soft);border-radius:999px;padding:2px 8px}
+.jw-run-card-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.jw-run-path{font:11.5px/1.6 var(--ds-font-family-code,ui-monospace,monospace);color:var(--jw-dim);margin-top:4px;overflow-wrap:anywhere}
+.jw-run-goal{margin-top:7px;font-size:12.5px;line-height:1.7;color:var(--jw-ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.jw-run-meta{font-size:11.5px;line-height:1.65;color:var(--jw-dim);overflow-wrap:anywhere}
+.jw-run-card>.jw-run-meta{margin-top:6px}
+.jw-run-confirm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding:9px 11px;border-radius:10px;background:var(--jw-bad-soft);color:var(--jw-bad);font-size:12px;line-height:1.65}
+.jw-run-confirm>.jw-icon{flex:none}
+.jw-run-confirm-text{flex:1;min-width:220px}
+.jw-run-detail{margin-top:12px;padding-top:12px;border-top:1px solid var(--jw-line);display:grid;gap:4px;min-width:0}
+.jw-run-detail-line{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:12px;line-height:1.7;min-width:0}
+.jw-run-key{color:var(--jw-dim);font-size:11.5px;flex:none}
+.jw-run-detail-line code{overflow-wrap:anywhere}
+.jw-run-detail-block{margin-top:9px}
+.jw-run-detail-block h4{margin:0 0 6px;font-size:12.5px;font-weight:650}
+.jw-run-source-list,.jw-run-crit-list,.jw-run-receipt-list{display:grid;gap:6px}
+.jw-run-source,.jw-run-crit,.jw-run-receipt-row{padding:8px 10px;border:1px solid var(--jw-line);border-radius:9px;background:var(--jw-surface);min-width:0}
+.jw-run-source-head,.jw-run-receipt-head{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;justify-content:space-between}
+.jw-run-source-head strong{font-size:12.5px;overflow-wrap:anywhere}
+.jw-run-hash{display:block;margin:3px 0;overflow-wrap:anywhere}
+.jw-run-crit{display:flex;align-items:flex-start;gap:8px 12px;justify-content:space-between;flex-wrap:wrap}
+.jw-run-crit>div{flex:1;min-width:180px}
+.jw-run-receipt-detail{font-size:11.5px;line-height:1.65;color:var(--jw-dim);margin-top:3px;overflow-wrap:anywhere}
+.jw-run-files{margin-top:10px;border-top:1px dashed var(--jw-line);padding-top:8px}
+.jw-run-files summary{cursor:pointer;font-size:12px;color:var(--jw-dim);line-height:1.7}
+.jw-run-file-list{display:grid;gap:3px;margin-top:7px;max-height:220px;overflow:auto}
+.jw-run-file-row{display:flex;align-items:baseline;gap:8px;justify-content:space-between;min-width:0}
+.jw-run-file-row code{overflow-wrap:anywhere;min-width:0}
+.jw-run-file-row .jw-run-meta{white-space:nowrap;flex:none}
+@media(max-width:780px){.jw-run-card-head{flex-direction:column}.jw-run-card-actions{align-self:flex-start}.jw-run-crit{flex-direction:column}}
+/* ── 实验区：工作台之外的第二块地。功能框沿用 .jw-tile，加号框是唯一的新入口 ── */
+.jw-tile.jw-tile-add{--jw-tone:var(--jw-brand);border-style:dashed;
+  background:color-mix(in srgb,var(--jw-brand) 3%,var(--jw-surface));box-shadow:none}
+.jw-tile.jw-tile-add::before{display:none}
+.jw-tile.jw-tile-add .jw-tile-icon{background:color-mix(in srgb,var(--jw-brand) 10%,transparent);
+  color:var(--jw-brand);border-color:color-mix(in srgb,var(--jw-brand) 26%,transparent)}
+.jw-tile.jw-tile-add:hover{border-color:color-mix(in srgb,var(--jw-brand) 55%,var(--jw-line));
+  background:color-mix(in srgb,var(--jw-brand) 6%,var(--jw-surface));box-shadow:var(--jw-shadow)}
+.jw-tile.jw-tile-add:disabled{opacity:.68;cursor:default;transform:none}
+.jw-exp-board{width:100%}
+.jw-exp-note{display:flex;align-items:flex-start;gap:7px;margin:0;font-size:12px;line-height:1.7;color:var(--jw-dim)}
+.jw-exp-note>.jw-icon{flex:none;margin-top:3px;color:color-mix(in srgb,#6366f1 76%,var(--jw-ink))}
+.jw-exp-crumbs{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.jw-exp-slash{color:var(--jw-dim);opacity:.55;user-select:none}
+.jw-exp-fn-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:none;
+  border-radius:8px;color:var(--jw-brand);background:color-mix(in srgb,var(--jw-brand) 10%,transparent);
+  border:1px solid color-mix(in srgb,var(--jw-brand) 24%,transparent)}
+.jw-exp-fn-name{font-size:16px;font-weight:660;line-height:1.4;min-width:0;overflow-wrap:anywhere}
+.jw-exp-return{flex:none}
+.jw-assets-layout.solo{grid-template-columns:minmax(0,1fr)}
+@media(max-width:780px){
+  .jw-lab-rail-label{display:none}
+  .jw-lab-rail-node::after{margin:0 4px}
+  .jw-lab-deliver{align-items:flex-start}
+  .jw-assets-layout{grid-template-columns:1fr}.jw-asset-list{max-height:270px}
+  .jw-asset-grid2{grid-template-columns:1fr}
+  .jw-exp-crumbs{gap:6px}
+}
+/* ── 实验区：首页统计、功能头、资产头部与内容导航 ─────────────────── */
+.jw-exp-stats{display:inline-flex;align-items:center;gap:10px;font-size:12px;color:var(--jw-dim);
+  font-variant-numeric:tabular-nums}
+.jw-exp-stats .on{color:var(--jw-good)}
+.jw-exp-fn-purpose{margin:8px 0 0;font-size:13px;line-height:1.7;color:var(--jw-dim);max-width:780px}
+.jw-asset-head-top{display:flex;align-items:flex-start;gap:10px 14px;flex-wrap:wrap}
+.jw-asset-head-main{flex:1;min-width:220px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.jw-asset-head-main .jw-lab-name{margin:0}
+.jw-asset-head-top .jw-asset-actions{margin:0}
+.jw-asset-head-meta{margin-top:2px;font-size:12px;line-height:1.7;color:var(--jw-dim)}
+/* 正文一屏只摆一段：五段全摊开时，页面比内容还长 */
+.jw-asset-tabs{display:flex;gap:2px;flex-wrap:wrap;width:fit-content;max-width:100%;
+  margin:0 0 16px;padding:3px;border-radius:11px;background:var(--jw-sunken);border:1px solid var(--jw-line)}
+.jw-asset-tab{font:inherit;font-size:12.5px;padding:5px 12px;border:0;border-radius:8px;
+  background:transparent;color:var(--jw-dim);cursor:pointer;white-space:nowrap;
+  transition:background .2s var(--jw-ease),color .2s var(--jw-ease)}
+.jw-asset-tab:hover{color:var(--jw-ink)}
+.jw-asset-tab.on{background:var(--jw-surface);color:var(--jw-ink);font-weight:600;box-shadow:var(--jw-shadow)}
+.jw-asset-pane[hidden]{display:none}
+.jw-asset-pane h4{margin:18px 0 8px;font-size:14px;font-weight:650}
+.jw-asset-pane h4:first-child{margin-top:0}
+.jw-asset-colname{font-weight:560;margin-bottom:1px}
+.jw-asset-files{margin-top:18px;border-top:1px solid var(--jw-line);padding-top:12px}
+.jw-asset-files>summary{cursor:pointer;font-size:12.5px;color:var(--jw-dim);list-style:none;
+  display:flex;align-items:center;gap:6px}
+.jw-asset-files>summary::-webkit-details-marker{display:none}
+.jw-asset-files>summary::before{content:'▸';font-size:11px}
+.jw-asset-files[open]>summary::before{content:'▾'}
+.jw-asset-files>summary:hover{color:var(--jw-ink)}
+.jw-asset-files-body{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.jw-asset-files-body .jw-asset-actions{margin:0}
+/* ── 实验区视觉层：冷光实验台 ───────────────────────────────────────
+   渐变只走一个方向（自上而下 / 自左向右），读起来是光，不是角落抹一滩。 */
+.jw-lab{background:
+  linear-gradient(180deg,color-mix(in srgb,#6366f1 9%,transparent) 0%,
+    color-mix(in srgb,#6366f1 3%,transparent) 30%,transparent 56%),
+  var(--dsw-alias-bg-base)}
+/* 顶栏：一条从左淡出的品牌带 + 渐变发丝线 */
+.jw-lab-head{background:
+  linear-gradient(90deg,color-mix(in srgb,#6366f1 13%,transparent),transparent 46%),
+  color-mix(in srgb,var(--dsw-alias-bg-base) 88%,transparent);
+  border-bottom:1px solid color-mix(in srgb,#6366f1 18%,var(--jw-line))}
+.jw-lab-head::after{content:'';position:absolute;left:0;right:0;bottom:-1px;height:1px;
+  background:linear-gradient(90deg,#6366f1,color-mix(in srgb,#8b5cf6 70%,transparent) 34%,transparent 72%);
+  opacity:.55;pointer-events:none}
+.jw-lab-head .jw-mark{background:linear-gradient(135deg,#6366f1,#8b5cf6);
+  box-shadow:0 2px 12px -3px color-mix(in srgb,#6366f1 80%,transparent)}
+.jw-lab-badge{color:color-mix(in srgb,#4338ca 82%,var(--jw-ink));
+  background:linear-gradient(120deg,color-mix(in srgb,#6366f1 16%,transparent),
+    color-mix(in srgb,#8b5cf6 10%,transparent));
+  border-color:color-mix(in srgb,#6366f1 30%,var(--jw-line))}
+.jw-lab-badge::before{content:'';width:5px;height:5px;border-radius:50%;flex:none;
+  background:linear-gradient(135deg,#6366f1,#8b5cf6);
+  box-shadow:0 0 0 3px color-mix(in srgb,#6366f1 18%,transparent)}
+/* 引导条、说明条、英雄区：同一套淡彩 */
+.jw-lab-strip{background:linear-gradient(100deg,color-mix(in srgb,#6366f1 9%,var(--jw-surface)),
+  var(--jw-surface) 58%);border-color:color-mix(in srgb,#6366f1 22%,var(--jw-line))}
+.jw-lab-hero{background:linear-gradient(125deg,color-mix(in srgb,#6366f1 13%,var(--jw-surface)),
+  color-mix(in srgb,#8b5cf6 6%,var(--jw-surface)) 46%,var(--jw-surface) 72%)}
+.jw-lab-hero h1{background:linear-gradient(100deg,var(--jw-ink) 28%,#6366f1 98%);
+  -webkit-background-clip:text;background-clip:text;color:transparent}
+/* 功能框：进场淡入上浮；加号框的图标轻轻呼吸 */
+.jw-exp-board .jw-tile{animation:jw-rise 420ms var(--jw-ease) backwards}
+.jw-exp-board .jw-tile:nth-child(2){animation-delay:40ms}
+.jw-exp-board .jw-tile:nth-child(3){animation-delay:80ms}
+.jw-exp-board .jw-tile:nth-child(4){animation-delay:120ms}
+.jw-exp-board .jw-tile:nth-child(n+5){animation-delay:160ms}
+.jw-tile.jw-tile-add .jw-tile-icon{animation:jw-breathe 2.4s var(--jw-ease) infinite}
+@keyframes jw-breathe{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,#6366f1 24%,transparent)}
+  50%{box-shadow:0 0 0 7px color-mix(in srgb,#6366f1 0%,transparent)}}
+/* 功能页：面包屑里的功能图标带光，名字放大一号 */
+.jw-exp-fn-icon{color:#fff;border-color:transparent;
+  background:linear-gradient(135deg,#6366f1,#8b5cf6);
+  box-shadow:0 6px 14px -8px color-mix(in srgb,#6366f1 90%,transparent)}
+.jw-exp-fn-name{font-size:18px;letter-spacing:-.01em}
+/* 资产头：左缘一条渐变轨 + 自左向右的淡彩，这张卡就是「当前这一份」 */
+.jw-asset-head{position:relative;overflow:hidden;
+  background:linear-gradient(100deg,color-mix(in srgb,#6366f1 8%,var(--jw-surface)),
+    var(--jw-surface) 52%);border-color:color-mix(in srgb,#6366f1 22%,var(--jw-line))}
+.jw-asset-head::before{content:'';position:absolute;left:0;top:14px;bottom:14px;width:3px;
+  border-radius:0 3px 3px 0;background:linear-gradient(180deg,#6366f1,#8b5cf6)}
+.jw-asset-head .jw-lab-name{font-size:19px;letter-spacing:-.012em}
+/* 版本条：一条时间线串起来，当前这版用渐变实底 */
+.jw-asset-versions{position:relative;gap:6px}
+.jw-asset-versions::before{content:'';position:absolute;left:10px;right:10px;top:50%;height:1px;
+  background:linear-gradient(90deg,color-mix(in srgb,#6366f1 42%,transparent),
+    color-mix(in srgb,#8b5cf6 22%,transparent));opacity:.6}
+.jw-asset-ver{position:relative;background:var(--jw-surface);
+  transition:border-color .2s var(--jw-ease),box-shadow .2s var(--jw-ease),transform .2s var(--jw-ease)}
+.jw-asset-ver:hover{border-color:color-mix(in srgb,#6366f1 40%,var(--jw-line));transform:translateY(-1px)}
+.jw-asset-ver.on{color:#fff;border-color:transparent;
+  background:linear-gradient(135deg,#6366f1,#8b5cf6);
+  box-shadow:0 6px 16px -8px color-mix(in srgb,#6366f1 90%,transparent)}
+.jw-asset-ver.on .jw-lab-ver-dot{background:#fff}
+/* 页签：当前这段用渐变实底，一眼看出在读哪一段 */
+.jw-asset-tabs{padding:4px;border-radius:12px}
+.jw-asset-tab{padding:6px 13px;border-radius:9px}
+.jw-asset-tab.on{color:#fff;border-color:transparent;
+  background:linear-gradient(135deg,#6366f1,#8b5cf6);
+  box-shadow:0 8px 18px -10px color-mix(in srgb,#6366f1 95%,transparent)}
+/* 正文小标题前挂一截渐变竖条 */
+.jw-asset-pane h4{display:flex;align-items:center;gap:8px}
+.jw-asset-pane h4::before{content:'';width:3px;height:13px;border-radius:2px;flex:none;
+  background:linear-gradient(180deg,#6366f1,#8b5cf6)}
+.jw-asset-text{font-size:13.5px;line-height:1.9}
+/* 交付表：表头淡彩，行 hover 提亮 */
+.jw-asset-tablecard{border-color:color-mix(in srgb,#6366f1 16%,var(--jw-line))}
+.jw-asset-tablecard-head{background:linear-gradient(100deg,
+  color-mix(in srgb,#6366f1 9%,var(--jw-surface)),var(--jw-surface) 60%)}
+.jw-asset-cols th{background:color-mix(in srgb,#6366f1 5%,var(--jw-surface));
+  font-size:11.5px;letter-spacing:.04em}
+.jw-asset-cols tbody tr:hover td{background:color-mix(in srgb,#6366f1 4%,transparent)}
+.jw-asset-cols td:first-child{white-space:nowrap}
+/* 左侧资产列表：选中的那张带轨带光 */
+.jw-asset-card{position:relative;
+  transition:transform .2s var(--jw-ease),box-shadow .2s var(--jw-ease),border-color .2s var(--jw-ease)}
+.jw-asset-card:hover{box-shadow:var(--jw-lift)}
+.jw-asset-card.on{border-color:color-mix(in srgb,#6366f1 45%,var(--jw-line));
+  background:linear-gradient(100deg,color-mix(in srgb,#6366f1 9%,var(--jw-surface)),
+    var(--jw-surface) 58%);
+  box-shadow:0 0 0 3px color-mix(in srgb,#6366f1 12%,transparent),var(--jw-shadow)}
+.jw-asset-card.on::before{content:'';position:absolute;left:0;top:14px;bottom:14px;width:3px;
+  border-radius:0 3px 3px 0;background:linear-gradient(180deg,#6366f1,#8b5cf6)}
+/* 文件与存储：折叠条做成一颗淡彩胶囊 */
+.jw-asset-files>summary{width:fit-content;padding:5px 12px;border-radius:999px;
+  background:var(--jw-sunken);border:1px solid var(--jw-line)}
+.jw-asset-files>summary:hover{border-color:color-mix(in srgb,#6366f1 34%,var(--jw-line))}
+/* 面板进场 */
+.jw-lab-panel{animation:jw-rise 380ms var(--jw-ease) backwards}
+`
 
     // ── 图标 ──────────────────────────────────────────────────────────────
     /**
@@ -2885,11 +3496,14 @@ window.__ModuleLoader__.load({
      * CPU / GPU 的差别只有 torch 的轮子（122MB vs 2.4GB），所以按模式分别看
      * 就绪状态：GPU 模式还要求当前 torch 是 CUDA 版。
      */
-    function EnvPanel({ api, t, env, onReload, onError }) {
+    function EnvPanel({ api, t, env, onReload, onError, initialInventory }) {
       const [mode, setMode] = useState('cpu')
       const [mirror, setMirror] = useState('aliyun')
       const [task, setTask] = useState(null)
       const [confirm, setConfirm] = useState('')
+      const [inventory, setInventory] = useState(initialInventory || null)
+      const [manageConfirm, setManageConfirm] = useState('')
+      const [manageError, setManageError] = useState('')
       const [busy, setBusy] = useState(false)
 
       // 离开页面再回来：Host 里可能还有一件在装，先把它接上，
@@ -2918,9 +3532,28 @@ window.__ModuleLoader__.load({
         return () => window.clearTimeout(id)
       }, [task, api, onReload])
 
+      // 管理面板的组件清单与占用单独拉：大小要遍历目录，不拖慢首页的 /env 探测。
+      // 安装/清理任务结束后父层 onReload 会换 env.checkedAt，这里随之重拉。
+      useEffect(() => {
+        if (initialInventory) {
+          setInventory(initialInventory)
+          return undefined
+        }
+        let alive = true
+        setManageError('')
+        api.get('/env/inventory').then((data) => {
+          if (!alive) return
+          if (data?.inventory) setInventory(data.inventory)
+        }).catch((error) => {
+          if (alive) setManageError(error?.message || String(error))
+        })
+        return () => { alive = false }
+      }, [api, env?.checkedAt, initialInventory])
+
       const run = useCallback(async (action) => {
         setBusy(true)
         setConfirm('')
+        setManageConfirm('')
         onError('')
         try {
           const data = await api.post('/env/start', { action, mode, mirror })
@@ -2943,6 +3576,22 @@ window.__ModuleLoader__.load({
         }
       }, [api, task, onError])
 
+      const removeComponent = useCallback(async (target) => {
+        setBusy(true)
+        setManageConfirm('')
+        setManageError('')
+        onError('')
+        try {
+          const data = await api.post('/env/remove', { target })
+          setTask(data.task)
+          if (data.task?.status !== 'running') onReload()
+        } catch (error) {
+          onError(error?.message || String(error))
+        } finally {
+          setBusy(false)
+        }
+      }, [api, onReload, onError])
+
       if (!env) {
         return h('div', { className: 'jw-card' }, h('span', { className: 'jw-muted' }, t('connecting')))
       }
@@ -2951,38 +3600,70 @@ window.__ModuleLoader__.load({
       }
 
       const running = task?.status === 'running'
-      const stepOf = (id) => (env.steps || []).find((step) => step.id === id) || { ok: false, detail: '' }
-      const nnReady = mode === 'gpu' ? !!env.modes?.gpu?.ready : !!stepOf('nn').ok
       const allReady = !!env.ready?.model
       const missing = (env.steps || []).filter((step) => !step.ok).length
+      const sizeText = (bytes) => {
+        if (!bytes) return '0KB'
+        if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+        return fmtBytes(bytes)
+      }
+      const mgrIcon = { python: 'terminal', venv: 'layers', base: 'folder', nn: 'cpu', model: 'download', bge: 'clock' }
+      const mgrStatus = (item) => {
+        if (item.legacy) return t('envMgrLegacy')
+        if (item.ready) {
+          if (!item.installed) return t('envMgrSystem')
+          if (!item.managed) return t('envMgrExternal')
+          return t('envMgrInstalled')
+        }
+        return item.installed ? t('envMgrPartial') : t('envMgrMissing')
+      }
+      // 正在动的是哪一行：删除任务带 target，安装任务就是那一步本身。
+      // 点下去之后这一行自己转起来——反馈不能只出现在页面另一头。
+      const removing = String(task?.action || '').startsWith('remove:')
+      const activeId = !running ? ''
+        : removing ? String(task.target || task.action.slice(7))
+          : (task.action === 'all' ? '' : String(task.action || ''))
+      const lastLog = [...(task?.log || [])].reverse().find((line) => String(line || '').trim()) || ''
 
-      const actions = [
-        { id: 'python', label: t('envPython'), ok: stepOf('python').ok, hint: '约 28MB' },
-        { id: 'venv', label: env.venv?.elsewhere && !env.venv?.ok ? t('envVenvMove') : t('envVenv'),
-          ok: stepOf('venv').ok, hint: env.venv?.elsewhere && !env.venv?.ok ? '不重装依赖' : '' },
-        { id: 'base', label: t('envBase'), ok: stepOf('base').ok, hint: '' },
-        { id: 'nn', label: t('envNn'), ok: nnReady, hint: mode === 'cpu' ? '约 122MB' : '约 2.4GB' },
-        { id: 'model', label: t('envModel'), ok: stepOf('model').ok, hint: '' },
-      ]
+      // 一份清单两用：占用、路径、能不能删只有 inventory 有；它还在读（要遍历目录）
+      // 的时候先用 steps 顶上，状态先给全，别整块空着等。
+      const components = inventory?.components || []
+      const rows = components.length > 0
+        ? components.map((item) => ({ ...item, listed: true }))
+        : (env.steps || []).map((step) => ({
+          id: step.id, listed: false, ready: !!step.ok, installed: false, managed: false,
+          deletable: false, detail: step.detail, hint: step.hint, path: '', bytes: null,
+          blockedReason: '', installBlockedReason: '',
+        }))
 
-      const readyTag = (ok) => h('span', { className: `jw-tag${ok ? ' on' : ''}` },
-        h(Icon, { name: ok ? 'check' : 'x', size: 12 }),
-        ok ? t('envReady') : t('envNotReady'))
+      // 占用条只画插件托管、且真占了盘的那几块：依赖包装在 venv 里，不重复计。
+      const segments = components
+        .filter((item) => item.managed && item.installed && item.bytes > 0)
+        .map((item) => ({ id: item.id, name: t(`envMgr_${item.id}`), bytes: item.bytes }))
+      const segTotal = segments.reduce((sum, item) => sum + item.bytes, 0)
+      const anyExternal = components.some((item) => (item.installed || item.ready) && !item.managed)
 
       return h('div', { className: 'jw-stack' },
-        h('div', { className: 'jw-card' },
-          h('header', null,
-            h('h3', null, t('envTitle')),
-            readyTag(!!env.ready?.model),
-            h('span', { className: 'jw-spacer' }),
-            h('span', { className: 'jw-muted jw-small' }, env.repo)),
-          h('p', { className: 'jw-muted jw-small', style: { marginTop: 0 } }, t('envHint')),
+        // 任务条粘在主区顶上：删除是在页面下半截点的，反馈得跟着人走，
+        // 不能只出现在页面另一头的日志里。
+        running && h('div', { className: 'jw-taskbar' },
+          h('span', { className: 'jw-taskbar-icon' },
+            h(Icon, { name: 'loader', size: 15, className: 'spin' })),
+          h('div', { className: 'jw-taskbar-text' },
+            h('strong', null, task?.label || t('envRunning')),
+            lastLog && h('span', { className: 'jw-taskbar-log' }, lastLog)),
+          task?.cancellable === false
+            ? h('span', { className: 'jw-muted jw-small jw-taskbar-note' }, t('envNoCancel'))
+            : h('button', { className: 'jw-btn jw-btn-danger jw-btn-tiny', onClick: stop },
+              h(Icon, { name: 'stop', size: 12 }), t('envStop'))),
 
-          (env.blockers || []).length > 0 && h('div', { className: 'jw-banner err' },
+        h('div', { className: 'jw-card' },
+          // 标题由外层 Detail 给（返回 +「环境配置」），这里不再重复一遍；
+          // 首次引导那句只在还没装齐时出现——装好了它就是噪音。
+          !allReady && h('p', { className: 'jw-muted jw-small jw-envhint' }, t('envHint')),
+          (env.blockers || []).length > 0 && h('div', { className: 'jw-banner err jw-envblock' },
             h(Icon, { name: 'alert', size: 15 }),
-            h('span', null, t('envBlockers') + env.blockers.join('；')))),
-
-        h('div', { className: 'jw-card' },
+            h('span', null, t('envBlockers') + env.blockers.join('；'))),
           h('div', { className: `jw-installbar${allReady ? ' ok' : ''}` },
             h('span', { className: 'jw-installbar-icon' },
               h(Icon, { name: allReady ? 'check' : 'download', size: 17 })),
@@ -3006,71 +3687,154 @@ window.__ModuleLoader__.load({
             h('button', { className: 'jw-btn jw-btn-primary', disabled: busy, onClick: () => run('all') },
               t('envStart')),
             h('button', { className: 'jw-btn', onClick: () => setConfirm('') }, t('envCancel'))),
-          h('div', { className: 'jw-section' }, t('envSteps')),
-          h('ol', { className: 'jw-vsteps' },
-            (env.steps || []).map((step, index) => h('li', {
-              key: step.id,
-              className: `jw-vstep${step.ok ? ' ok' : ''}`,
-            },
-            h('span', { className: 'jw-vstep-node', 'aria-hidden': 'true' },
-              step.ok ? h(Icon, { name: 'check', size: 13 }) : String(index + 1)),
-            h('div', { className: 'jw-vstep-body' },
-              h('div', { className: 'jw-step-title' }, step.label),
-              h('div', { className: 'jw-muted jw-small' }, step.detail),
-              step.hint && h('div', { className: 'jw-step-hint' }, step.hint)),
-            index < (env.steps || []).length - 1
-              && h('span', { className: 'jw-vstep-conn', 'aria-hidden': 'true' })))))
 
-        ,
-
-        h('div', { className: 'jw-card' },
-          h('div', { className: 'jw-section' }, t('envMode')),
-          h('div', { className: 'jw-modes' },
-            ['cpu', 'gpu'].map((id) => h('button', {
-              key: id,
-              className: `jw-mode${mode === id ? ' on' : ''}`,
-              disabled: running,
-              onClick: () => setMode(id),
-            },
-            h('span', { className: 'jw-mode-head' },
-              h(Icon, { name: id === 'cpu' ? 'cpu' : 'zap', size: 15 }),
-              h('strong', null, id === 'cpu' ? 'CPU' : 'GPU')),
-            h('span', { className: 'jw-muted jw-small' }, env.modes?.[id]?.detail || ''),
-            h('span', { className: `jw-dot${env.modes?.[id]?.ready ? ' on' : ''}` },
-              env.modes?.[id]?.ready ? t('envReady') : t('envNotReady'))))),
-
-          h('div', { className: 'jw-row', style: { marginTop: 12 } },
-            h('span', { className: 'jw-muted jw-small' }, t('envMirror')),
+          // 安装选项压成一行：模式只决定 torch 装哪种轮子（122MB / 2.4GB），
+          // 平时用不着占半屏。
+          h('div', { className: 'jw-opts' },
+            h('span', { className: 'jw-opts-label' }, t('envMode')),
+            h('div', { className: 'jw-seg' },
+              ['cpu', 'gpu'].map((id) => h('button', {
+                key: id,
+                className: `jw-seg-item${mode === id ? ' on' : ''}`,
+                disabled: running,
+                title: env.modes?.[id]?.ready ? t('envReady') : t('envNotReady'),
+                onClick: () => setMode(id),
+              },
+              h(Icon, { name: id === 'cpu' ? 'cpu' : 'zap', size: 14 }),
+              h('strong', null, id === 'cpu' ? 'CPU' : 'GPU'),
+              h('span', { className: `jw-seg-dot${env.modes?.[id]?.ready ? ' on' : ''}` })))),
+            h('span', { className: 'jw-spacer' }),
+            h('span', { className: 'jw-opts-label' }, t('envMirror')),
             h('select', {
               className: 'jw-select', value: mirror, disabled: running,
               onChange: (event) => setMirror(event.target.value),
             }, (env.mirrors || []).map((item) => h('option', { key: item.id, value: item.id }, item.name)))),
+          h('div', { className: 'jw-muted jw-small jw-opts-hint' },
+            h('span', { className: `jw-dot${env.modes?.[mode]?.ready ? ' on' : ''}` },
+              env.modes?.[mode]?.ready ? t('envReady') : t('envNotReady')),
+            h('span', null, env.modes?.[mode]?.detail || ''))),
 
-          h('div', { className: 'jw-muted jw-small', style: { marginTop: 14 } }, t('envManual')),
-          h('div', { className: 'jw-actions' },
-            actions.map((action) => h('button', {
-              key: action.id,
-              className: `jw-btn${action.ok ? '' : ' jw-btn-primary'}`,
-              disabled: busy || running || (action.ok && !confirm),
-              title: action.ok ? t('envAlready') : '',
-              onClick: () => setConfirm(confirm === action.id ? '' : action.id),
-            }, action.label,
-            action.hint && h('span', { className: 'jw-btn-hint' }, action.hint),
-            action.ok && h('span', { className: 'jw-btn-hint ok' }, t('envAlready')))),
+        // 组件清单：五步状态和「已安装内容管理」合成一份。原来两处各摆一遍五个组件，
+        // 状态、路径、占用要对着看，页面还长一倍。
+        h('div', { className: 'jw-card jw-mgr' },
+          h('div', { className: 'jw-mgr-head' },
+            h('div', { className: 'jw-mgr-head-main' },
+              h('div', { className: 'jw-section' }, t('envManageTitle')),
+              h('div', { className: 'jw-muted jw-small' }, t('envManageHint'))),
+            h('button', {
+              className: 'jw-btn', disabled: busy || running, onClick: () => onReload(),
+            }, h(Icon, { name: 'refresh', size: 13 }), t('envRecheck'))),
 
-            h('button', { className: 'jw-btn', disabled: busy || running, onClick: () => onReload() },
-              t('envRecheck'))),
+          manageError && h('div', { className: 'jw-banner err' },
+            h(Icon, { name: 'alert', size: 15 }),
+            h('span', null, `${t('envManageFailed')}${manageError}`)),
 
-          confirm && confirm !== 'all' && h('div', { className: 'jw-confirm' },
-            h('span', null, `${t('envConfirmTip')}${t(`envDo_${confirm}`)}`),
-            h('button', { className: 'jw-btn jw-btn-primary', disabled: busy, onClick: () => run(confirm) },
-              t('envStart')),
-            h('button', { className: 'jw-btn', onClick: () => setConfirm('') }, t('envCancel'))),
+          h('div', { className: 'jw-usage' },
+            h('div', { className: 'jw-usage-head' },
+              h('span', { className: 'jw-usage-total' },
+                inventory
+                  ? (segTotal > 0 ? fill(t('envManageTotal'), { size: sizeText(segTotal) }) : t('envUsageNone'))
+                  : t('envManageLoading')),
+              h('span', { className: 'jw-spacer' }),
+              segTotal > 0 && h('span', { className: 'jw-muted jw-small' }, t('envUsageNote'))),
+            inventory && components.length > 0 && segTotal === 0 && h('div', { className: 'jw-usage-empty jw-muted jw-small' },
+              anyExternal ? t('envUsageExternal') : t('envUsageEmpty')),
+            segTotal > 0 && h('div', { className: 'jw-usage-bar' },
+              segments.map((seg) => h('span', {
+                key: seg.id, className: `jw-usage-seg ${seg.id}`,
+                style: { flexGrow: seg.bytes }, title: `${seg.name} · ${sizeText(seg.bytes)}`,
+              }))),
+            segTotal > 0 && h('div', { className: 'jw-usage-legend' },
+              segments.map((seg) => h('span', { key: seg.id },
+                h('i', { className: seg.id }),
+                h('span', null, seg.name),
+                h('b', null, sizeText(seg.bytes)))))),
 
-          running && h('div', { className: 'jw-confirm' },
-            h('span', { className: 'jw-muted' }, task?.label || ''),
-            h('button', { className: 'jw-btn jw-btn-danger', onClick: stop }, t('envStop')))),
+          h('div', { className: 'jw-mgr-list' },
+            rows.map((item) => {
+              const name = t(`envMgr_${item.id}`)
+              const installOpen = manageConfirm === `install:${item.id}`
+              const deleteOpen = manageConfirm === `delete:${item.id}`
+              const installable = !item.ready && !item.legacy
+              const ownedReady = item.ready && item.managed && !item.legacy
+              const statusText = item.listed ? mgrStatus(item)
+                : (item.ready ? t('envReady') : t('envNotReady'))
+              const showUnmanaged = item.listed && (item.installed || item.ready) && !item.managed
+              const installBlocked = !item.ready && !!item.installBlockedReason
+              const metaParts = []
+              if (item.listed && item.installed && item.bytes != null) metaParts.push(sizeText(item.bytes))
+              if (item.listed && item.installed && (item.id === 'base' || item.id === 'nn')) {
+                metaParts.push(t('envMgrInVenv'))
+              }
+              const showPath = item.path && !String(item.detail || '').includes(item.path)
+              const active = activeId === item.id
+              return h('div', {
+                key: item.id,
+                className: `jw-mgr-row${item.ready && !item.legacy ? '' : ' off'}${active ? ' active' : ''}${item.legacy ? ' legacy' : ''}`,
+                'data-component': item.id,
+              },
+              h('div', { className: 'jw-mgr-main' },
+                h('span', { className: `jw-mgr-icon${ownedReady ? ' on' : ''}`, 'aria-hidden': 'true' },
+                  active ? h(Icon, { name: 'loader', size: 15, className: 'spin' })
+                    : h(Icon, { name: mgrIcon[item.id] || 'folder', size: 15 })),
+                h('div', { className: 'jw-mgr-info' },
+                  h('div', { className: 'jw-mgr-title' },
+                    h('span', { className: 'jw-mgr-name' }, name),
+                    h('span', { className: `jw-tag${ownedReady ? ' on' : ''}` }, statusText),
+                    active && h('span', { className: 'jw-tag busy' },
+                      removing ? t('envRowRemoving') : t('envRowInstalling')),
+                    metaParts.length > 0 && h('span', { className: 'jw-mgr-meta' }, metaParts.join(' · '))),
+                  item.detail && h('div', { className: 'jw-mgr-detail' }, item.detail),
+                  !item.listed && item.hint && h('div', { className: 'jw-mgr-block' }, item.hint),
+                  showPath && h('div', { className: 'jw-mgr-path', title: item.path }, item.path),
+                  item.listed && item.installed && item.managed && item.blockedReason
+                    && h('div', { className: 'jw-mgr-block' },
+                      h(Icon, { name: 'alert', size: 12 }), h('span', null, item.blockedReason)),
+                  installBlocked && h('div', { className: 'jw-mgr-block' },
+                    h(Icon, { name: 'alert', size: 12 }), h('span', null, item.installBlockedReason)),
+                  showUnmanaged && h('div', { className: 'jw-mgr-note' },
+                    h(Icon, { name: 'shield-check', size: 12 }), h('span', null, t('envMgrUnmanaged')))),
+                (installable || item.deletable) && h('div', { className: 'jw-mgr-actions' },
+                  installable && h('button', {
+                    className: 'jw-btn jw-btn-primary',
+                    disabled: busy || running || installBlocked,
+                    title: installBlocked ? item.installBlockedReason : '',
+                    onClick: () => setManageConfirm(installOpen ? '' : `install:${item.id}`),
+                  }, item.installed ? t('envMgrRepair') : t('envMgrInstall')),
+                  item.deletable && h('button', {
+                    className: 'jw-btn jw-btn-quiet',
+                    disabled: busy || running,
+                    onClick: () => setManageConfirm(deleteOpen ? '' : `delete:${item.id}`),
+                  }, h(Icon, { name: 'trash', size: 13 }), t('envMgrDelete')))),
 
+              installOpen && installable && h('div', { className: 'jw-confirm jw-mgr-confirm' },
+                h('span', { className: 'jw-mgr-confirm-text' },
+                  `${t('envConfirmTip')}${t(`envDo_${item.id}`)}`),
+                h('button', {
+                  className: 'jw-btn jw-btn-primary', disabled: busy,
+                  onClick: () => run(item.id),
+                }, t('envStart')),
+                h('button', {
+                  className: 'jw-btn', disabled: busy,
+                  onClick: () => setManageConfirm(''),
+                }, t('envCancel'))),
+
+              deleteOpen && item.deletable && h('div', { className: 'jw-confirm danger jw-mgr-confirm' },
+                h('div', { className: 'jw-mgr-confirm-text' },
+                  h('strong', null, fill(t('envMgrDeleteAsk'), { name })),
+                  h('span', { className: 'jw-muted' }, t(`envMgrEffect_${item.id}`)),
+                  item.bytes > 0 && h('span', { className: 'warn' },
+                    fill(t('envMgrDeleteFree'), { size: sizeText(item.bytes) })),
+                  h('span', { className: 'jw-muted' }, t('envMgrDeleteNoUndo'))),
+                h('button', {
+                  className: 'jw-btn jw-btn-danger-solid', disabled: busy,
+                  onClick: () => removeComponent(item.id),
+                }, t('envMgrConfirmDelete')),
+                h('button', {
+                  className: 'jw-btn', disabled: busy,
+                  onClick: () => setManageConfirm(''),
+                }, t('envCancel'))))
+            }))),
         h('div', { className: 'jw-card' },
           // 日志做成终端面板：标题栏带状态，正文等宽、限高、跟着滚到底
           h('div', { className: 'jw-terminal' },
@@ -3084,12 +3848,13 @@ window.__ModuleLoader__.load({
                     : task.status === 'cancelled' ? h(Icon, { name: 'minus', size: 12 })
                       : h(Icon, { name: 'x', size: 12 }),
                 task.status === 'running' ? t('envRunning')
-                  : task.status === 'done' ? t('envReady')
+                  : task.status === 'done'
+                    ? t(String(task.action || '').startsWith('remove:') ? 'envRemovedDone' : 'envReady')
                     : task.status === 'cancelled' ? t('envCancelled')
                       : (task.error || ''))),
             task?.log?.length
               ? h('pre', { className: 'jw-log' }, task.log.join('\n'))
-              : h('div', { className: 'jw-sheet-msg' }, t('envNone'))),
+              : h('div', { className: 'jw-terminal-empty' }, t('envNone'))),
 
           h('div', { className: 'jw-muted jw-small', style: { marginTop: 10 } },
             h('div', null, t('envLeave')),
@@ -3100,7 +3865,8 @@ window.__ModuleLoader__.load({
                 h(Icon, { name: env.venv?.ok ? 'check' : 'x', size: 12,
                   className: env.venv?.ok ? 'jw-ok' : 'jw-bad' })),
               h('span', null, `torch ${env.packages?.torch?.version || '—'}`
-                + `${env.torchCuda ? `（CUDA ${env.torchCuda}）` : ''}`)))))
+                + `${env.torchCuda ? `（CUDA ${env.torchCuda}）` : ''}`)),
+            h('div', { className: 'jw-mono jw-env-repo' }, env.repo))))
     }
 
     // ── 详情页的通用外壳：标题 + 返回 ───────────────────────────────────
@@ -3288,6 +4054,10 @@ window.__ModuleLoader__.load({
             sheets,
             accounts: group.accounts || [],
             account_conflict: !!group.account_conflict,
+            account_by_sheet: group.account_by_sheet === undefined
+              ? undefined : !!group.account_by_sheet,
+            account_ambiguous: !!group.account_ambiguous,
+            column_stats: group.column_stats || null,
             direction: group.direction || null,
             direction_conflict: !!group.direction_conflict,
             party: group.party || null,
@@ -3356,12 +4126,26 @@ window.__ModuleLoader__.load({
 
       /** 调 `/map` 拿这个组的字段元数据（必须/可选、合成列、自动建议、历史命中）。 */
       const fetchMapMeta = useCallback(async (group, kind) => {
-        const account = (group.accounts || []).length === 1 ? group.accounts[0] : ""
+        const accounts = group.accounts || []
+        let account = ""
+        if (accounts.length === 1 && !group.account_conflict
+            && group.account_by_sheet !== false) {
+          account = accounts[0]
+        } else if (accounts.length > 1 && group.account_by_sheet === true
+            && !group.account_ambiguous) {
+          // 每张表各有自己的标题区账号：只是借这个提示选保留列，读表逐表兑现
+          account = {
+            ...accounts[0],
+            by_sheet: true,
+            values: accounts.map((item) => item.value),
+          }
+        }
         const direction = group.direction && !group.direction_conflict
           ? group.direction : null
         const party = group.party && !group.party_conflict ? group.party : null
         const data = await api.post("/map", {
           kind, columns: group.columns, account, direction, party,
+          column_stats: group.column_stats || undefined,
         })
         const value = data.map || {}
         if (value.ok === false) throw new Error(value.error || "映射失败")
@@ -3494,13 +4278,32 @@ window.__ModuleLoader__.load({
 
       const promptTextOf = () => aiPrompt || [
         `工作区「${task?.name || task?.id}」（${task?.id}）新上传了一批资料（批次 ${aiBatch}，目录 ${aiDir}）。`,
-        '若工具列表里还没有 journal_intake_brief / journal_intake_submit，先调用 '
+        '若工具列表里还没有 journal_intake_brief / journal_intake_rescan / journal_intake_submit，先调用 '
           + 'journal_load(group="intake") 加载 AI 上传所需工具（只影响当前会话）。',
-        "请用 journal_intake_brief 拿字段组、字段契约和建议映射；需要时可自己读目录里的原始文件"
-          + "（任何工具都行）。判断每组的 kind（ledger/bank/purchase/ignore）并配好 mapping，"
-          + "再用 journal_intake_submit 提交。",
-        "只提交草稿，不要改工作区/不要调用保存；用户在页面上点「加入工作区」。",
-        "契约表达不了、缺必须字段或表头不自洽的，说明原因并保留问题，不要硬配。",
+        "先用 journal_intake_brief 拿字段组、字段契约和建议映射，判断每组的 kind"
+          + "（ledger/bank/purchase/ignore）并配好 mapping，再用 journal_intake_submit 提交。",
+        "探查原始表格：首选当前会话可用的 xl_* 工具（dsh-excel-use 是可选的第三方插件；"
+          + "工具表里只有 xl_load 时先用它加载 xl 系列——xl_load 只是加载入口，不等于已经"
+          + "用过 xl，加载后按实际需要真正调用 xl_*；没装、没挂或调用不了就跳过，"
+          + "不影响流程，直接用其它可用方式即可）。",
+        "xl 工具 + 自由发挥：xl 本身就可以批量盘点文件/工作簿/Sheet、看结构/表头/样例、"
+          + "读值、查找/汇总等，能做什么、怎么组合都按实际需要来，不要人为限定它只做某类检查。"
+          + "探查方式不设限、不规定分工：可以只用 xl，也可以把 xl 与 Python/openpyxl/pandas、"
+          + "journal_inspect 或其它当前可用工具自由搭配；Python 不是必需，也不规定它专门负责"
+          + "盘点文件或 Sheet。以可靠、高效地核实原表为准。"
+          + "某种读取方式给出可疑结果（大面积空表、只读到极少行、列明显缺失）时，先换读取"
+          + "方式或用另一工具交叉核实，例如 openpyxl read_only 可能受缓存 dimension 截断，"
+          + "可 reset_dimensions() 或换普通模式/其它工具，不要直接据第一次盘点判空或下结论。"
+          + "建议映射和历史命中也要核对原表实际值；可选字段、合成列在样本里为空或分布异常时，"
+          + "按实际数据选更合适的真实列或说明风险。"
+          + "读取批次目录里的原件自由，但不要直接改原件或绕过插件校验改草稿。",
+        "如果 brief 的表头/列不可信（如 confident=false、只有一列、缺建议、warning 或解析失败），"
+          + "先核实原始文件；若只是表头行或表头层数识别不对，用 journal_intake_rescan 提交"
+          + "该表的 header_row / header_rows 修正，再用它返回的新 brief 配映射和提交，"
+          + "不要为可修正的结构问题直接 ignore。",
+        "只提交草稿，不要改工作区/不要调用保存；提交成功后提醒用户回到审计工作台该工作区的"
+          + "「AI 上传」页确认方案并点「加入工作区」。确认契约确实表达不了、源数据缺失，"
+          + "或修正结构后仍不自洽的，再标为 ignore 并在 note 里写清核实的依据；不要硬配错列。",
       ].join("\n")
 
       const askAi = useCallback(async () => {
@@ -4063,7 +4866,9 @@ window.__ModuleLoader__.load({
           }, group.account_conflict
             ? `表头区找到 ${group.accounts.length} 个账号：`
               + group.accounts.map((item) => `${item.value}（${item.label}）`).join("、")
-              + "；列里有账号时以列为准"
+              + (group.account_by_sheet
+                ? "；表内没有账号列时，按各表标题区账号分别读取"
+                : "；列里有账号时以列为准")
             : `表头区账号：${group.accounts[0].value}（${group.accounts[0].label}）`),
           group.direction && !group.direction_conflict && h("div", {
             className: "jw-muted jw-small", style: { marginTop: 4 },
@@ -4353,7 +5158,7 @@ window.__ModuleLoader__.load({
           } else if (item.reason) warnings.push(`${label}：${item.reason}`)
         }
         for (const group of groupList) {
-          if (group.account_conflict) {
+          if (group.account_conflict && !group.account_by_sheet) {
             warnings.push(`表头区有多个不同账号：${(group.accounts || []).map((item) => item.value).join("、")}`)
           }
           if (group.direction_conflict) warnings.push("组内不同表的收支方向列不一致")
@@ -5257,6 +6062,698 @@ window.__ModuleLoader__.load({
       ].filter(Boolean).join(' · ')
     }
 
+    // 实验区没有审批/采用状态：AI 或人的最新保存立即生效，只有停用与启用。
+    const ASSET_STATUS = {
+      active: ['生效中', 'active'],
+      archived: ['已停用', 'archived'],
+    }
+    function AssetStatus({ status }) {
+      const [label, tone] = ASSET_STATUS[status] || [status || '未知', '']
+      return h('span', { className: `jw-asset-status ${tone}` }, label)
+    }
+
+    function assetFormFromDetail(asset, fresh = false) {
+      if (fresh) {
+        return {
+          slug: '', title: '', purpose: '', applicability: '', materials: '', workflow: '', lessons: '',
+          presentationText: JSON.stringify({ tables: [{
+            name: 'main', label: '主表', description: '给用户看的主结果表',
+            columns: [{ key: 'item', label: '项目', type: 'text', format: '', note: '' }],
+          }] }, null, 2),
+          checksText: '', note: '',
+        }
+      }
+      const c = asset.content || {}
+      return {
+        slug: asset.slug || '', title: asset.title || '', purpose: c.purpose || '',
+        applicability: c.applicability || '', materials: c.materials || '', workflow: c.workflow || '',
+        lessons: c.lessons || '', presentationText: JSON.stringify(c.presentation || { tables: [] }, null, 2),
+        checksText: (c.checks || []).map((item) => `${item.id}｜${item.statement}`).join('\n'), note: '',
+      }
+    }
+
+    function assetPayloadFromForm(form) {
+      let presentation
+      try {
+        presentation = JSON.parse(form.presentationText || '{}')
+      } catch (caught) {
+        throw new Error(`呈现规格必须是合法 JSON：${caught.message}`)
+      }
+      const checks = []
+      for (const [index, raw] of String(form.checksText || '').split(/\r?\n/).entries()) {
+        const line = raw.trim()
+        if (!line) continue
+        const match = /^([^｜|]+)[｜|](.+)$/.exec(line)
+        if (!match) throw new Error(`机械校验第 ${index + 1} 行请写成「id｜检查要求」`)
+        checks.push({ id: match[1].trim(), statement: match[2].trim() })
+      }
+      return {
+        slug: form.slug,
+        title: form.title, note: form.note || '',
+        content: {
+          purpose: form.purpose, applicability: form.applicability, materials: form.materials,
+          workflow: form.workflow, lessons: form.lessons, presentation, checks,
+        },
+      }
+    }
+
+    /** 功能详情：只读呈现当前功能的方法内容；不在这里跑任何业务脚本。 */
+    function AssetContentView({ content: c }) {
+      // 五段内容一屏只摆一段。整篇摊开时，光是五段的英文小标题加两张列定义表
+      // 就把页面撑满了，真正要读的那段反而被挤到下面。
+      const [tab, setTab] = useState('goal')
+      const tables = c.presentation?.tables || []
+      const checks = c.checks || []
+      const panes = [
+        {
+          key: 'goal', label: '目标与资料',
+          node: h(React.Fragment, null,
+            h('h4', null, '功能目标'), h('div', { className: 'jw-asset-text' }, c.purpose),
+            c.applicability && h(React.Fragment, null,
+              h('h4', null, '适用条件与边界'),
+              h('div', { className: 'jw-asset-text' }, c.applicability)),
+            h('h4', null, '所需资料'), h('div', { className: 'jw-asset-text' }, c.materials)),
+        },
+        {
+          key: 'workflow', label: '执行流程',
+          node: h(React.Fragment, null,
+            h('h4', null, '执行流程'), h('div', { className: 'jw-asset-text' }, c.workflow)),
+        },
+        {
+          key: 'lessons', label: '判断经验',
+          node: h(React.Fragment, null,
+            h('h4', null, '判断经验'),
+            c.lessons
+              ? h('div', { className: 'jw-asset-text' }, c.lessons)
+              : h('div', { className: 'jw-asset-muted' }, '这个功能还没有可复用判断经验；后续由实测和人工补充。')),
+        },
+        {
+          key: 'tables', label: `交付表 ${tables.length}`,
+          node: h(React.Fragment, null,
+            h('h4', null, '用户看到的表与字段'),
+            tables.length
+              ? h('div', { className: 'jw-asset-spec' }, tables.map((table) => h('div', {
+                key: table.name, className: 'jw-asset-tablecard',
+              },
+              h('div', { className: 'jw-asset-tablecard-head' },
+                h('strong', null, table.label),
+                table.description && h('div', { className: 'jw-asset-muted' }, table.description)),
+              h('table', { className: 'jw-asset-cols' },
+                h('thead', null, h('tr', null, h('th', null, '显示列名'), h('th', null, '类型'), h('th', null, '格式 / 口径'))),
+                h('tbody', null, (table.columns || []).map((col, index) => h('tr', { key: `${col.key}-${index}` },
+                  h('td', null, h('div', { className: 'jw-asset-colname' }, col.label),
+                    h('span', { className: 'jw-asset-code' }, col.key)),
+                  h('td', null, h('span', { className: 'jw-lab-tag', style: { marginLeft: 0 } }, col.type)),
+                  h('td', null, [col.format, col.note].filter(Boolean).join(' · ') || '—'))))))))
+              : h('div', { className: 'jw-asset-muted' }, '这个功能没有定义给用户看的表。')),
+        },
+        {
+          key: 'checks', label: `机械校验 ${checks.length}`,
+          node: h(React.Fragment, null,
+            h('h4', null, '可跨批次复算的机械校验'),
+            checks.length
+              ? h('div', null, checks.map((item) => h('div', { key: item.id, className: 'jw-lab-crit', style: { padding: '9px 0' } },
+                h('div', null, h('span', { className: 'jw-lab-crit-id' }, item.id),
+                  h('div', { className: 'jw-lab-crit-statement' }, item.statement)))))
+              : h('div', { className: 'jw-asset-muted' }, '这个功能没有登记机械校验规则；不要把“没写校验”理解为已经自动验证通过。')),
+        },
+      ]
+      return h('div', { className: 'jw-asset-content' },
+        h('div', { className: 'jw-asset-tabs', role: 'tablist' }, panes.map((pane) => h('button', {
+          key: pane.key, type: 'button', role: 'tab', 'aria-selected': pane.key === tab,
+          className: `jw-asset-tab${pane.key === tab ? ' on' : ''}`,
+          onClick: () => setTab(pane.key),
+        }, pane.label))),
+        // 面板都渲染、只显示当前这一段：读屏和离线测试照样能拿到全文
+        panes.map((pane) => h('section', {
+          key: pane.key, className: 'jw-asset-pane', role: 'tabpanel', hidden: pane.key !== tab,
+        }, pane.node)))
+    }
+    function AssetEditor({ editing, setEditing, onSave, onCancel, busy }) {
+      const field = (key, label, hint, props = {}) => h('label', { className: 'jw-asset-field' },
+        h('span', null, label),
+        hint && h('small', null, hint),
+        props.multiline
+          ? h('textarea', {
+            className: `jw-asset-input${props.code ? ' jw-asset-code-input' : ''}`,
+            value: editing[key] || '', rows: props.rows || 6, spellCheck: false,
+            onChange: (event) => setEditing({ ...editing, [key]: event.target.value }),
+          })
+          : h('input', {
+            className: 'jw-asset-input', type: 'text', value: editing[key] || '',
+            onChange: (event) => setEditing({ ...editing, [key]: event.target.value }),
+          }))
+      return h('div', { className: 'jw-lab-panel' },
+        h('div', { className: 'jw-asset-kicker' }, editing.slug ? `编辑功能目录 .labs/${editing.slug}/` : '人工新建 · 可复用方法'),
+        h('h3', { style: { margin: '0 0 12px' } }, editing.slug ? '修改内容会直接覆盖当前功能' : '新建功能目录'),
+        h('div', { className: 'jw-asset-form' },
+          editing.slug
+            ? h('label', { className: 'jw-asset-field' }, h('span', null, '功能目录名（不可改）'), h('span', { className: 'jw-asset-code' }, editing.slug))
+            : field('slug', '功能目录名 slug', '小写英文字母开头，只含小写字母、数字、下划线，例如 bank_match。'),
+          field('title', '功能名称（中文显示名）', '例如：银行流水匹配。名称要说明能反复解决的那一类问题，不是本次项目名。SKILL.md 的英文规范 name 自动取 slug（下划线转连字符），例如 bank_match → bank-match。'),
+          field('purpose', '功能目标', '它替用户解决什么、交付什么结果。', { multiline: true, rows: 3 }),
+          field('applicability', '适用条件与边界', '什么时候适用、哪些资料下不能外推；可留空但建议写清。', { multiline: true, rows: 3 }),
+          field('materials', '所需资料', '需要哪些资料、各自角色和质量/口径前提。', { multiline: true, rows: 3 }),
+          field('workflow', '执行流程', '写清每一步拿什么、产生什么、满足什么门槛才能继续；只写可迁移的方法，不写本次行号、笔数或金额。', { multiline: true, rows: 12 }),
+          field('lessons', '判断经验', '适用条件、判断规则、反例、歧义或例外处理；来自实测要说明证据范围，不把一次结果当普遍规律。', { multiline: true, rows: 12 }),
+          field('presentationText', '呈现规格 JSON', '定义用户实际看到的表和列、顺序、显示名、类型、格式；中间候选和计算细节不要放这里。', { multiline: true, code: true, rows: 14 }),
+          field('checksText', '机械校验（每行 id｜要求）', '只写可跨批次复算的约束，例如覆盖恰好一次、方向金额守恒、未分配行必须披露；不要写死本次数量或答案。', { multiline: true, rows: 6 }),
+          field('note', '本次覆盖保存说明（可选）', editing.slug ? '记录这次为什么改；可留空，不写进业务规则。' : '例如：基于某次实测人工整理。'),
+          h('div', { className: 'jw-asset-form-foot' },
+            h('button', { className: 'jw-btn jw-btn-primary', disabled: !!busy, onClick: onSave },
+              busy === 'asset-save' ? '保存中…' : (editing.slug ? '保存并覆盖' : '创建并生效')),
+            h('button', { className: 'jw-btn jw-btn-ghost', disabled: !!busy, onClick: onCancel }, '取消编辑'),
+            h('span', { className: 'jw-asset-muted' },
+              editing.slug
+                ? '保存后直接覆盖 SKILL.md、经验、呈现规格与校验，立即生效；不保留旧版本，scripts/ 与 runs/ 不动。'
+                : '保存后立即出现在实验区，不需要审批。'))))
+    }
+
+    /** 实验区的功能框：和「工作区」的功能卡同一套外观，点击后进入这个功能的资产页。 */
+    const experimentIcon = (title) => {
+      const text = String(title || '')
+      if (/流水|银行|收付|收付款|对账|入账/.test(text)) return 'bank'
+      if (/折旧|成本|费用|税|计算/.test(text)) return 'calculator'
+      if (/序时|凭证|分录|科目|总账/.test(text)) return 'table'
+      if (/核对|匹配|比对|勾稽/.test(text)) return 'shield-check'
+      return 'layers'
+    }
+
+    function ExperimentFunctionTile({ group, onOpen }) {
+      const active = group.status === 'active'
+      return h('button', {
+        className: `jw-tile${active ? '' : ' off'}`,
+        title: `${group.purpose || group.title} · 目录 .labs/${group.slug}/`,
+        onClick: onOpen,
+      },
+      h('span', { className: 'jw-tile-icon', 'aria-hidden': 'true' },
+        h(Icon, { name: experimentIcon(group.title), size: 16 })),
+      h('span', { className: 'jw-tile-body' },
+        h('span', { className: 'jw-tile-title' }, group.title || '未命名功能'),
+        h('span', { className: `jw-chip${active ? ' on' : ' warn'}` },
+          active ? `生效中 · ${group.slug}` : '已停用')))
+    }
+
+    function ExperimentAddTile({ onStart, opening }) {
+      return h('button', {
+        className: 'jw-tile jw-tile-add',
+        title: '打开 DSH 新会话并切到定制模式',
+        disabled: !!opening,
+        onClick: onStart,
+      },
+      h('span', { className: 'jw-tile-icon', 'aria-hidden': 'true' }, h(Icon, { name: 'plus', size: 16 })),
+      h('span', { className: 'jw-tile-body' },
+        h('span', { className: 'jw-tile-title' }, opening ? '正在打开…' : '新建功能'),
+        h('span', { className: 'jw-chip' }, '打开定制会话')))
+    }
+
+    // 实验区运行记录：状态来自 lab.json；不提供审批/采用语义，只展示是否由平台渲染交付。
+    const RUN_STATUS = {
+      in_progress: ['进行中', 'brand'],
+      acceptance_set: ['验收已冻结', 'brand'],
+      accepted: ['已验收', 'good'],
+      accepted_with_warnings: ['通过·有提示', 'warn'],
+      needs_review: ['待人工复核', 'brand'],
+      rejected: ['未通过', 'bad'],
+      render_failed: ['渲染失败', 'bad'],
+    }
+    const RUN_OUTCOME = {
+      pass: ['通过', 'good'],
+      fail: ['未通过', 'bad'],
+      warning: ['提示', 'warn'],
+      review: ['局限记录', 'brand'],
+      error: ['检查出错', 'bad'],
+      missing: ['未返回', 'bad'],
+    }
+    const formatRunStamp = (value) => String(value || '').slice(0, 16).replace('T', ' ') || '—'
+
+    function RunDetail({ run }) {
+      const acc = run.acceptance
+      const receipt = run.last_receipt
+      const sources = run.sources || []
+      const files = run.files || []
+      const criteria = receipt?.criteria || []
+      const originText = (origin) => {
+        if (!origin) return ''
+        if (origin.kind === 'local_path') return `来源：用户提供的本机路径 ${origin.local_path || ''}`
+        if (origin.kind === 'image') return '来源：会话图片附件'
+        return origin.attachment_id ? `来源：会话附件 ${origin.attachment_id}` : '来源：会话附件'
+      }
+      return h('div', { className: 'jw-run-detail' },
+        h('div', { className: 'jw-run-detail-line' },
+          h('span', { className: 'jw-run-key' }, '运行目录'),
+          h('code', { className: 'jw-asset-code' }, `.labs/${run.storage}/`)),
+        h('div', { className: 'jw-run-detail-line' },
+          h('span', { className: 'jw-run-key' }, '创建 / 更新'),
+          h('span', null, `${formatRunStamp(run.created_at)} / ${formatRunStamp(run.updated_at)}`)),
+        h('div', { className: 'jw-run-detail-block' },
+          h('h4', null, `原件副本 · ${sources.length} 份`),
+          sources.length
+            ? h('div', { className: 'jw-run-source-list' }, sources.map((source) => h('div', { key: source.id, className: 'jw-run-source' },
+              h('div', { className: 'jw-run-source-head' },
+                h('strong', null, source.name),
+                h('span', { className: 'jw-run-meta' }, `${source.bytes} 字节`)),
+              h('code', { className: 'jw-asset-code jw-run-hash' }, `sha256 ${source.sha256}`),
+              originText(source.origin) && h('div', { className: 'jw-run-meta' }, originText(source.origin)))))
+            : h('div', { className: 'jw-asset-muted' }, '这次运行还没有留存原件。')),
+        h('div', { className: 'jw-run-detail-block' },
+          h('h4', null, run.acceptance_frozen && acc ? `冻结验收 · ${(acc.criteria || []).length} 条` : '冻结验收'),
+          run.acceptance_frozen && acc
+            ? h('div', { className: 'jw-run-crit-list' }, (acc.criteria || []).map((item) => h('div', { key: item.id, className: 'jw-run-crit' },
+              h('div', null,
+                h('span', { className: 'jw-lab-crit-id' }, item.id),
+                h('div', { className: 'jw-lab-crit-statement' }, item.statement)),
+              h('span', { className: 'jw-lab-tag', style: { marginLeft: 0 } }, item.method === 'review' ? 'review 局限记录' : 'check 自动检查'))))
+            : h('div', { className: 'jw-asset-muted' }, '这次运行尚未登记冻结验收定义。')),
+        receipt && h('div', { className: 'jw-run-detail-block' },
+          h('h4', null, '最近回执'),
+          h('div', { className: 'jw-run-meta' },
+            `状态 ${receipt.status} · ${receipt.rendered ? '已由平台程序渲染' : '未渲染'} · ${formatRunStamp(receipt.created_at)}`
+            + (receipt.answer_title ? ` · 答案标题：${receipt.answer_title}` : '')),
+          criteria.length > 0 && h('div', { className: 'jw-run-receipt-list' },
+            criteria.map((item) => {
+              const [label, tone] = RUN_OUTCOME[item.outcome] || [item.outcome || '未知', '']
+              return h('div', { key: item.id, className: 'jw-run-receipt-row' },
+                h('div', { className: 'jw-run-receipt-head' },
+                  h('span', { className: 'jw-lab-crit-id' }, item.id),
+                  h('span', { className: `jw-lab-status ${tone}` }, label)),
+                item.detail && h('div', { className: 'jw-run-receipt-detail' }, item.detail))
+            })),
+          receipt.render?.file && h('div', { className: 'jw-run-detail-line' },
+            h('span', { className: 'jw-run-key' }, '交付工作簿'),
+            h('code', { className: 'jw-asset-code' }, receipt.render.file))),
+        h('details', { className: 'jw-run-files' },
+          h('summary', null, `运行目录里的文件 · ${files.length} 个`),
+          files.length
+            ? h('div', { className: 'jw-run-file-list' }, files.map((file) => h('div', { key: file.path, className: 'jw-run-file-row' },
+              h('code', { className: 'jw-asset-code' }, file.path),
+              h('span', { className: 'jw-run-meta' }, `${file.bytes} 字节`))))
+            : h('div', { className: 'jw-asset-muted' }, '运行目录中没有可列出的文件。')))
+    }
+
+    /** 运行记录面板：未归属运行和功能内 runs/<run_id>/ 共用；展示、查看详情与删除都在这里。 */
+    function RunRecords({
+      runs, scope, slug, heading, hint, empty,
+      runDetail, runConfirm, busy,
+      onInspect, onRequestDelete, onConfirmDelete, onCancelDelete,
+    }) {
+      return h('section', { className: `jw-lab-panel jw-run-panel${scope === 'pending' ? ' jw-run-pending' : ''}` },
+        h('div', { className: 'jw-run-head' },
+          h('div', { className: 'jw-run-titlebar' },
+            h('h3', null, heading),
+            h('span', { className: 'jw-run-count' }, `${runs.length} 次`)),
+          hint && h('p', { className: 'jw-run-hint' }, hint)),
+        runs.length
+          ? h('div', { className: 'jw-run-list' }, runs.map((run) => {
+            const [label, tone] = RUN_STATUS[run.status] || [run.status || '未知', '']
+            const open = runDetail?.id === run.id
+            const path = scope === 'pending' ? `_runs/${run.id}` : `${slug || run.feature_slug || ''}/runs/${run.id}`
+            return h('article', { key: run.id, className: `jw-run-card${open ? ' open' : ''}` },
+              h('div', { className: 'jw-run-card-head' },
+                h('div', { className: 'jw-run-card-title' },
+                  h('strong', null, run.name || '未命名运行'),
+                  h('span', { className: `jw-lab-status ${tone}` }, label),
+                  run.rendered && h('span', { className: 'jw-run-delivered' }, '已渲染交付'),
+                  h('code', { className: 'jw-asset-code' }, run.id)),
+                h('div', { className: 'jw-run-card-actions' },
+                  h('button', {
+                    className: 'jw-btn jw-btn-ghost jw-btn-tiny', type: 'button',
+                    disabled: !!busy,
+                    onClick: () => onInspect(run),
+                  }, busy === `run-view:${run.id}` ? '读取中…' : (open ? '收起详情' : '查看详情')),
+                  h('button', {
+                    className: 'jw-btn jw-btn-quiet jw-btn-tiny', type: 'button',
+                    disabled: !!busy, onClick: () => onRequestDelete(run),
+                  }, h(Icon, { name: 'trash', size: 12 }), '删除此运行'))),
+              h('div', { className: 'jw-run-path' }, `目录 .labs/${path}/`),
+              run.goal && h('div', { className: 'jw-run-goal' }, run.goal),
+              h('div', { className: 'jw-run-meta' },
+                `更新 ${formatRunStamp(run.updated_at)} · 原件 ${run.source_count || 0} 份 · ${run.file_count || 0} 个文件 · ${run.bytes ? fmtBytes(run.bytes) : '0 KB'}`
+                + (run.acceptance_frozen ? ' · 验收已冻结' : '')
+                + (run.last_receipt_status ? ` · 最近回执 ${run.last_receipt_status}` : '')
+                + (run.input_errors ? ` · 输入问题 ${run.input_errors} 条` : '')),
+              runConfirm === run.id && h('div', { className: 'jw-run-confirm' },
+                h(Icon, { name: 'alert', size: 14 }),
+                h('span', { className: 'jw-run-confirm-text' },
+                  `删除这次运行的整个目录 .labs/${path}/？原件副本、work/、冻结验收、当前答案与最近回执都会删除，不可恢复。`
+                  + (scope === 'feature'
+                    ? '已收集到 scripts/ 的业务脚本保留，不受影响。'
+                    : '这次运行尚未归属功能；如果对应会话还在进行，删除后再调用工具会找不到运行。')),
+                h('button', {
+                  className: 'jw-btn jw-btn-danger-solid jw-btn-tiny', type: 'button',
+                  disabled: !!busy, onClick: () => onConfirmDelete(run),
+                }, busy === `run-delete:${run.id}` ? '删除中…' : '确认删除此运行'),
+                h('button', {
+                  className: 'jw-btn jw-btn-tiny', type: 'button',
+                  disabled: busy === `run-delete:${run.id}`, onClick: onCancelDelete,
+                }, '取消')),
+              open && runDetail?.id === run.id && h(RunDetail, { run: runDetail }))
+          }))
+          : h('div', { className: 'jw-run-empty' }, empty))
+    }
+
+    /**
+     * 实验区：一个功能一个目录，一份目录一份方法（`SKILL.md` + references/assets/checks），
+     * 每次保存直接覆盖，不保留版本。每次运行的现场归在 `<slug>/runs/<run_id>/`，
+     * 业务脚本收在 `<slug>/scripts/<run_id>/`；尚未保存功能的活动运行暂存于 `_runs/<run_id>/`。
+     * 点功能卡可看/改方法，并在功能里查看或删除运行记录；加号框打开 DSH 定制模式会话。
+     */
+    function ExperimentSpace({ api, onJournal, onStartCustom }) {
+      const [features, setFeatures] = useState([])
+      const [pendingRuns, setPendingRuns] = useState([])
+      const [loading, setLoading] = useState(true)
+      const [selectedSlug, setSelectedSlug] = useState('')
+      const [detail, setDetail] = useState(null)
+      const [editing, setEditing] = useState(null)
+      const [busy, setBusy] = useState('')
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState('')
+      const [removeConfirm, setRemoveConfirm] = useState(false)
+      const [runDetail, setRunDetail] = useState(null)
+      const [runConfirm, setRunConfirm] = useState('')
+      const [opening, setOpening] = useState(false)
+
+      const fetchFeature = useCallback(async (slug) => {
+        const data = await api.get('/assets/view', { slug })
+        return data.asset
+      }, [api])
+
+      const loadList = useCallback(async () => {
+        try {
+          const data = await api.get('/assets/list')
+          setFeatures(data.assets || [])
+          setPendingRuns(Array.isArray(data.pending_runs) ? data.pending_runs : [])
+          setError('')
+        } catch (caught) {
+          setError(caught.message)
+        } finally {
+          setLoading(false)
+        }
+      }, [api])
+
+      useEffect(() => {
+        loadList()
+        const timer = window.setInterval(loadList, 4000)
+        return () => window.clearInterval(timer)
+      }, [loadList])
+
+      useEffect(() => {
+        if (!selectedSlug || !features.length) return
+        if (!features.some((item) => item.slug === selectedSlug)) {
+          setSelectedSlug(''); setDetail(null); setEditing(null); setRemoveConfirm(false)
+        }
+      }, [features, selectedSlug])
+
+      useEffect(() => {
+        if (!selectedSlug || editing) return undefined
+        let alive = true
+        const pull = () => fetchFeature(selectedSlug)
+          .then((asset) => { if (alive) setDetail(asset) })
+          .catch((caught) => { if (alive) setError(caught.message) })
+        pull()
+        const timer = window.setInterval(pull, 4000)
+        return () => { alive = false; window.clearInterval(timer) }
+      }, [selectedSlug, editing, fetchFeature])
+
+      useEffect(() => { setRemoveConfirm(false); setRunConfirm(''); setRunDetail(null) }, [selectedSlug])
+
+      const run = async (label, fn) => {
+        setBusy(label); setError(''); setNotice('')
+        try { await fn() } catch (caught) { setError(caught.message) } finally { setBusy('') }
+      }
+
+      const openFeature = (item) => {
+        if (editing) { setError('先保存或取消当前修改，再切换功能。'); return }
+        setError(''); setNotice(''); setRemoveConfirm(false); setRunConfirm(''); setRunDetail(null); setEditing(null)
+        setSelectedSlug(item.slug); setDetail(null)
+      }
+
+      const backToFeatures = () => {
+        if (editing) { setError('先保存或取消当前修改，再返回全部功能。'); return }
+        setError(''); setNotice(''); setRemoveConfirm(false); setRunConfirm(''); setRunDetail(null); setEditing(null)
+        setSelectedSlug(''); setDetail(null)
+      }
+
+      const startEdit = () => {
+        if (!detail || detail.archived) return
+        setNotice(''); setError('')
+        setRunConfirm(''); setRunDetail(null)
+        setEditing(assetFormFromDetail(detail, false))
+      }
+
+      const refreshAll = () => {
+        setError(''); setNotice('')
+        loadList()
+        if (selectedSlug && !editing) fetchFeature(selectedSlug).then(setDetail).catch((caught) => setError(caught.message))
+      }
+
+      const startNewFunction = () => {
+        setError(''); setNotice('')
+        if (opening) return
+        if (typeof onStartCustom !== 'function') {
+          setError('当前页面没有连接到 DSH 会话入口。请从 DSH 新建会话，并把模式选为「定制模式」。')
+          return
+        }
+        try {
+          onStartCustom()
+          setOpening(true)
+          window.setTimeout(() => setOpening(false), 1600)
+        } catch (caught) {
+          setError(`没能打开新会话：${caught?.message || String(caught)}`)
+        }
+      }
+
+      const save = () => run('asset-save', async () => {
+        const saved = await api.post('/assets/save', assetPayloadFromForm(editing))
+        setEditing(null)
+        const slug = saved.asset?.slug || saved.asset_view?.slug || selectedSlug
+        if (saved.asset_view) setDetail(saved.asset_view)
+        else if (slug) setDetail(await fetchFeature(slug))
+        await loadList()
+        setNotice(`${saved.replaced ? '已覆盖' : '已保存'}功能目录 .labs/${slug}/，立即生效；不保留旧版本。`)
+      })
+
+      const toggleArchive = () => run('asset-archive', async () => {
+        const target = !detail.archived
+        await api.post('/assets/archive', { slug: detail.slug, archived: target })
+        const asset = await fetchFeature(detail.slug)
+        setDetail(asset); await loadList()
+        setNotice(target
+          ? '已停用：后续定制任务不再参考这个功能；目录、方法、脚本与运行记录仍保留，可重新启用。'
+          : '已重新启用：立即恢复生效，后续任务会参考它。')
+      })
+
+      const removeSelected = () => run('asset-delete', async () => {
+        const slug = detail.slug
+        await api.post('/assets/delete', { slug })
+        setRemoveConfirm(false); setEditing(null); setDetail(null); setSelectedSlug('')
+        setRunConfirm(''); setRunDetail(null)
+        await loadList()
+        setNotice(`已删除功能目录 .labs/${slug}/（含方法文件、scripts/ 脚本与 runs/ 全部运行记录），不可恢复。`)
+      })
+
+      const inspectRun = async (item) => {
+        if (busy) return
+        setError('')
+        if (runDetail?.id === item.id) { setRunDetail(null); setRunConfirm(''); return }
+        setRunConfirm('')
+        setBusy(`run-view:${item.id}`)
+        try {
+          const data = await api.get('/assets/run', {
+            run_id: item.id,
+            slug: item.feature_slug || '',
+          })
+          setRunDetail(data.run || null)
+        } catch (caught) {
+          setError(caught.message)
+        } finally {
+          setBusy('')
+        }
+      }
+
+      const requestDeleteRun = (item) => {
+        setError(''); setNotice('')
+        setRunConfirm(item.id)
+      }
+
+      const cancelDeleteRun = () => setRunConfirm('')
+
+      const confirmDeleteRun = (item) => run(`run-delete:${item.id}`, async () => {
+        const data = await api.post('/assets/run/delete', {
+          run_id: item.id,
+          slug: item.feature_slug || '',
+        })
+        if (runDetail?.id === item.id) setRunDetail(null)
+        setRunConfirm('')
+        if (selectedSlug && !editing) setDetail(await fetchFeature(selectedSlug))
+        await loadList()
+        const kept = data.scripts_kept ? '；已收集到 scripts/ 的业务脚本保留' : ''
+        setNotice(`已删除运行 ${item.id}（.labs/${data.storage || item.id}/）的现场文件，不可恢复${kept}。`)
+      })
+
+      const runPanelProps = {
+        runDetail, runConfirm, busy,
+        onInspect: inspectRun, onRequestDelete: requestDeleteRun,
+        onConfirmDelete: confirmDeleteRun, onCancelDelete: cancelDeleteRun,
+      }
+
+      const head = h('div', { className: 'jw-head jw-lab-head' },
+        h('div', { className: 'jw-head-brand' },
+          h('span', { className: 'jw-mark', 'aria-hidden': 'true' }, h(Icon, { name: 'sparkle', size: 15 })),
+          h('h2', { className: 'jw-title' }, '审计工作台'),
+          h('span', { className: 'jw-lab-badge' }, '实验区')),
+        h('span', { className: 'jw-spacer' }),
+        h('div', { className: 'jw-mode-nav' },
+          h('button', { className: 'jw-mode-btn', onClick: onJournal }, h(Icon, { name: 'table', size: 13 }), '工作区'),
+          h('button', { className: 'jw-mode-btn lab on', 'aria-current': 'page' }, h(Icon, { name: 'sparkle', size: 13 }), '实验区')),
+        h('button', {
+          className: 'jw-btn jw-btn-ghost jw-btn-icon', title: '刷新实验区', 'aria-label': '刷新实验区',
+          onClick: refreshAll,
+        }, h(Icon, { name: 'refresh', size: 15 })))
+
+      const body = []
+      body.push(error && h('div', { className: 'jw-banner err' }, h(Icon, { name: 'alert', size: 15 }), h('span', null, error)))
+      body.push(notice && !error && h('div', { className: 'jw-banner ok' }, h(Icon, { name: 'check', size: 15 }), h('span', null, notice)))
+
+      if (!selectedSlug) {
+        const activeTotal = features.filter((item) => item.status === 'active').length
+        // 第一次进来先讲清这什么、东西怎么来的；有了功能就收成一条，把位置让给功能框。
+        if (!features.length) {
+          body.push(h('section', { className: 'jw-lab-hero' },
+            h('div', null,
+              h('span', { className: 'jw-lab-badge' }, '实验区 · 一个功能一个目录'),
+              h('h1', null, 'AI 做成的方法，', h('br'), '按功能收在这里。'),
+              h('p', null, '在 DSH 新会话里选「定制模式」做一件事，AI 会把这次可复用的做法写成一份功能方法：目标与所需资料、执行流程、判断经验、给用户看的表和可复算的校验。一个功能只占一个目录，同名覆盖更新；每次运行的文件收在本功能的 runs/<运行id>/ 下，业务脚本另收在 scripts/ 下，都能在界面里查看和删除。')),
+            h('div', { className: 'jw-lab-route' },
+              [['1', 'DSH 新会话 → 选「定制模式」→ 给资料、说目标'],
+                ['2', 'AI 做成后，把可复用的做法覆盖保存到对应功能目录'],
+                ['3', '你可以改/停用/删除功能，也可以查看或删除每次运行']]
+                .map(([n, text]) => h('div', { key: n, className: 'jw-lab-route-item' },
+                  h('span', { className: 'jw-lab-route-num' }, n), h('span', null, text)))),
+            h('div', { className: 'jw-lab-hero-note' }, '点「新建功能」会打开 DSH 新会话并切到定制模式。')))
+        } else {
+          body.push(h('div', { className: 'jw-lab-strip' },
+            h('span', { className: 'jw-lab-badge' }, '实验区'),
+            h('span', { className: 'jw-lab-strip-text' },
+              '一个功能一个目录：点功能卡看做法、改内容、停用或删除，也能在功能里查看或删除它的每次运行；保存直接覆盖，不留历史版本。'),
+            h('span', { className: 'jw-spacer' }),
+            h('span', { className: 'jw-exp-stats' },
+              h('span', null, `功能 ${features.length}`),
+              h('span', { className: 'on' }, `生效 ${activeTotal}`),
+              activeTotal < features.length && h('span', null, `停用 ${features.length - activeTotal}`),
+              pendingRuns.length > 0 && h('span', null, `未归属运行 ${pendingRuns.length}`))))
+        }
+        body.push(h('section', { className: 'jw-board jw-exp-board' },
+          h('div', { className: 'jw-board-head' },
+            h('div', { className: 'jw-section' }, '功能'),
+            h('span', { className: 'jw-board-count' }, String(features.length)),
+            h('span', { className: 'jw-spacer' }),
+            h('span', { className: 'jw-muted jw-small' }, loading ? '正在读取实验区…' : '一个功能一个目录，同名覆盖更新')),
+          h('div', { className: 'jw-grid' },
+            features.map((group) => h(ExperimentFunctionTile, {
+              key: group.slug, group, onOpen: () => openFeature(group),
+            })),
+            h(ExperimentAddTile, { key: '__add__', opening, onStart: startNewFunction }))))
+        body.push(h('p', { className: 'jw-board-note jw-exp-note', style: { marginTop: 12 } },
+          h(Icon, { name: 'plus', size: 13 }),
+          h('span', null, '点「新建功能」会打开 DSH 新会话并切到定制模式。AI 做成后，功能目录会自动出现在这里；每次运行的现场收在本功能 runs/ 下，收集的业务脚本收在 scripts/ 下，都可以在界面里查看或删除。')))
+        body.push(h(RunRecords, {
+          key: 'pending-runs', scope: 'pending', heading: '未归属运行', runs: pendingRuns,
+          hint: '定制会话进行中、还没保存功能的运行先放在 .labs/_runs/ 下，保存功能时自动归入对应功能的 runs/。',
+          empty: '当前没有未归属运行。新建定制会话开始工作后，本次运行会出现在这里，可查看详情或删除。',
+          ...runPanelProps,
+        }))
+      } else {
+        const current = features.find((item) => item.slug === selectedSlug) || detail
+        body.push(h('div', { className: 'jw-exp-crumbs' },
+          h('button', { className: 'jw-btn jw-btn-ghost jw-btn-tiny jw-exp-return', disabled: !!editing, onClick: backToFeatures },
+            h(Icon, { name: 'arrow-left', size: 13 }), '全部功能'),
+          h('span', { className: 'jw-exp-slash' }, '/'),
+          h('span', { className: 'jw-exp-fn-icon', 'aria-hidden': 'true' },
+            h(Icon, { name: experimentIcon(current?.title), size: 16 })),
+          h('strong', { className: 'jw-exp-fn-name' }, current?.title || '功能'),
+          h('span', { className: `jw-chip${current?.status === 'active' ? ' on' : ' warn'}` },
+            current?.status === 'active' ? '生效中' : '已停用'),
+          h('code', { className: 'jw-asset-code' }, selectedSlug)))
+        if (current?.purpose) body.push(h('p', { className: 'jw-exp-fn-purpose' }, current.purpose))
+
+        const editor = editing
+          ? h(AssetEditor, { editing, setEditing, onSave: save, onCancel: () => { setEditing(null); setError('') }, busy })
+          : null
+        const detailNode = editor || (!detail || detail.slug !== selectedSlug
+          ? h('div', { className: 'jw-lab-panel jw-muted jw-small' }, '正在读取功能目录…')
+          : (() => {
+            const updated = String(detail.updated_at || '').slice(0, 16).replace('T', ' ')
+            const runs = Array.isArray(detail.runs) ? detail.runs : []
+            return h(React.Fragment, null,
+              h('div', { className: 'jw-lab-panel jw-asset-head' },
+                h('div', { className: 'jw-asset-head-top' },
+                  h('div', { className: 'jw-asset-head-main' },
+                    h('h3', { className: 'jw-lab-name' }, detail.title || detail.slug),
+                    h(AssetStatus, { status: detail.status })),
+                  h('div', { className: 'jw-asset-actions' },
+                    !detail.archived && !editing && h('button', {
+                      className: 'jw-btn', disabled: !!busy, onClick: startEdit,
+                    }, h(Icon, { name: 'edit', size: 13 }), '修改内容'),
+                    h('button', {
+                      className: 'jw-btn jw-btn-ghost', disabled: !!busy, onClick: toggleArchive,
+                      title: detail.archived ? '重新启用后立即生效' : '停用后后续任务不再参考这个功能，可重新启用',
+                    }, h(Icon, { name: detail.archived ? 'rotate-ccw' : 'pause', size: 13 }),
+                    detail.archived ? '重新启用' : '停用'),
+                    !removeConfirm && h('button', {
+                      className: 'jw-btn jw-btn-quiet', disabled: !!busy, onClick: () => setRemoveConfirm(true),
+                    }, h(Icon, { name: 'trash', size: 13 }), '删除功能'))),
+                h('div', { className: 'jw-asset-head-meta' },
+                  `.labs/${detail.slug}/`
+                  + (detail.archived ? ' · 已停用：目录、方法、脚本与运行记录仍保留，可重新启用' : '')
+                  + ` · ${detail.author === 'ai' ? 'AI 保存' : '人工修订'}`
+                  + (updated ? ` · 最近覆盖 ${updated}` : '')),
+                removeConfirm && h('div', { className: 'jw-banner err', style: { marginTop: 12, marginBottom: 0, flexWrap: 'wrap' } },
+                  h(Icon, { name: 'alert', size: 15 }),
+                  h('span', { style: { flex: 1, minWidth: 220 } },
+                    `永久删除整个功能目录 .labs/${detail.slug}/？SKILL.md、经验、呈现/校验规格、scripts/ 下收集的脚本和 runs/ 下全部运行记录（含原件副本、work、验收与回执）都会删掉，不能恢复。`),
+                  h('button', {
+                    className: 'jw-btn jw-btn-danger-solid jw-btn-tiny', disabled: !!busy, onClick: removeSelected,
+                  }, busy === 'asset-delete' ? '删除中…' : '确认永久删除'),
+                  h('button', { className: 'jw-btn jw-btn-tiny', onClick: () => setRemoveConfirm(false) }, '取消'))),
+              h('div', { className: 'jw-lab-panel jw-asset-body' },
+                h(AssetContentView, { content: detail.content }),
+                h('details', { className: 'jw-asset-files' },
+                  h('summary', null, `文件与存储 · .labs/${detail.slug}/`),
+                  h('div', { className: 'jw-asset-files-body' },
+                    h('div', { className: 'jw-asset-actions' },
+                      (detail.files || ['SKILL.md']).map((file) => h('a', {
+                        key: file, className: 'jw-btn jw-btn-ghost jw-btn-tiny', style: { textDecoration: 'none' },
+                        href: api.assetDownloadUrl(detail.slug, file),
+                      }, h(Icon, { name: 'download', size: 12 }), file))),
+                    h('div', { className: 'jw-asset-provenance' },
+                      `存储：${detail.slug}/manifest.json 为结构化源；SKILL.md、references/lessons.md、assets/presentation.json、checks/contracts.json 随保存直接覆盖，不保留旧版本。\n`
+                      + 'SKILL.md 元数据只有 name（英文规范名，由 slug 把下划线转成连字符，如 bank_match → bank-match）与 description；中文显示名保存在 manifest.title 与正文标题里。\n'
+                      + 'runs/<运行id>/ 保存每次运行的原件副本、work/、冻结验收、答案与最近回执；scripts/<运行id>/ 保存收集的业务脚本；旧版迁移只保留了 scripts/ 下的脚本，没有伪造已丢失的运行现场。'),
+                    h('div', { className: 'jw-asset-provenance' },
+                      (detail.scripts || []).length
+                        ? `已收集脚本运行 ${detail.scripts.length} 次：`
+                        : '还没有收集到脚本；AI 在定制会话保存功能时会自动把本次 work/ 下的业务脚本收进 scripts/。'),
+                    (detail.scripts || []).map((run) => h('div', { key: run.run_id, className: 'jw-lab-path' },
+                      `scripts/${run.run_id}/（${run.count} 个脚本 · ${run.bytes} 字节）：`
+                      + ((run.files || []).map((item) => item.path).join('、') || '（无脚本）'))),
+                    detail.note && h('div', { className: 'jw-asset-provenance' }, `最近保存说明：${detail.note}`)))),
+              h(RunRecords, {
+                scope: 'feature', slug: detail.slug, heading: '运行记录', runs,
+                hint: '每次运行的现场文件在 .labs/' + detail.slug + '/runs/<运行id>/；可查看原件副本、冻结验收、最近回执与文件清单，也可删除单次运行（已收集到 scripts/ 的脚本保留）。',
+                empty: '这个功能还没有运行记录。新运行保存到本功能后，会按运行 ID 自动出现在这里。',
+                ...runPanelProps,
+              }))
+          })())
+        body.push(h('div', { className: 'jw-assets-layout solo' }, h('div', { className: 'jw-asset-detail' }, detailNode)))
+      }
+
+      return h('div', { className: 'jw-root jw-lab' }, h(StyleTag, null), head,
+        h('main', { className: 'jw-lab-wrap' }, body.filter(Boolean).map((node, index) => React.cloneElement(node, {
+          key: node.key || `experiment-block-${index}`,
+        }))))
+    }
+
     /**
      * 首页 = 配置区 + 功能区。
      *
@@ -5279,6 +6776,9 @@ window.__ModuleLoader__.load({
       // 旧版本删任务留下的 .trash：页面只报个数、给一次清空，不当回收站用
       const [trash, setTrash] = useState({ count: 0, bytes: 0 })
       const [taskId, setTaskId] = useState('')
+      // 只有两边：工作区沿用资料门槛/固定功能；实验区是按功能目录归集的自建方法。
+      // 两边互不读写 task.json，自建功能也不自动改动工作区的固定功能。
+      const [space, setSpace] = useState('journal')
       const [env, setEnv] = useState(null)
       const [repo, setRepo] = useState('')
       const [view, setView] = useState('home')
@@ -5684,6 +7184,13 @@ window.__ModuleLoader__.load({
         setReview(null)
       }
 
+      if (space === 'lab') {
+        return h(ExperimentSpace, {
+          api, onStartCustom: props?.onStartCustom,
+          onJournal: () => { setError(''); setNotice(''); setSpace('journal') },
+        })
+      }
+
       const head = h('div', { className: 'jw-head' },
         h('div', { className: 'jw-head-brand' },
           h('span', { className: 'jw-mark', 'aria-hidden': 'true' }, h(Icon, { name: 'table', size: 15 })),
@@ -5705,6 +7212,12 @@ window.__ModuleLoader__.load({
           className: 'jw-btn jw-btn-primary',
           onClick: () => openCreate(),
         }, h(Icon, { name: 'plus', size: 15 }), t('newJob')),
+        h('div', { className: 'jw-mode-nav' },
+          h('button', { className: 'jw-mode-btn on', 'aria-current': 'page' }, h(Icon, { name: 'table', size: 12 }), '工作区'),
+          h('button', {
+            className: 'jw-mode-btn lab', title: '实验区：AI 做成的方法自动按功能收好；点功能框查看和管理资产',
+            onClick: () => { setError(''); setNotice(''); setSpace('lab') },
+          }, h(Icon, { name: 'sparkle', size: 12 }), '实验区')),
         h('button', {
           className: 'jw-btn jw-btn-ghost jw-btn-icon',
           title: t('refresh'),
@@ -6149,6 +7662,14 @@ window.__ModuleLoader__.load({
 
     // ── 插件入口 ──────────────────────────────────────────────────────────
 
+    /** 实验区的加号：走 DSH 自己的会话入口，新建/复用空白会话并预选定制模式。 */
+    function startCustomSession(uiWorkspace) {
+      if (!uiWorkspace || typeof uiWorkspace.startSession !== 'function') {
+        throw new Error('DSH 的会话入口还没有就绪，请稍后再试')
+      }
+      return uiWorkspace.startSession(undefined, { agentPreset: 'custom' })
+    }
+
     function apply(ctx) {
       ctx.effect(() => {
         try {
@@ -6172,11 +7693,16 @@ window.__ModuleLoader__.load({
       //   · 左侧边栏一个图标（主区整页）——工作台不属于某个对话，它是账自己的地方；
       //   · 对话里一个页签——就在当前会话里看，不用先离开对话。
       // 用的是同一个组件，数据、任务、进度完全同一份；区别只在进的门。
+      const openCustomSession = () => startCustomSession(
+        typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : ctx.uiWorkspace)
+      /** 只给工作台补一个动作；其余 slot props 原样传下去。 */
+      const WorkbenchWithSession = (props) => h(Workbench, { ...props, onStartCustom: openCustomSession })
+
       ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main',
         key: NS,
         locale: NS,
-      }, Workbench))
+      }, WorkbenchWithSession))
 
       ctx.slots.inject('conversation.view', () => ctx.slots.register({
         name: 'conversation.view',
@@ -6184,7 +7710,7 @@ window.__ModuleLoader__.load({
         order: 40,
         label: () => translate('tab'),
         locale: NS,
-      }, Workbench))
+      }, WorkbenchWithSession))
 
       ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
         name: 'sidebar.panellist',
@@ -6217,7 +7743,10 @@ window.__ModuleLoader__.load({
       __internals: { Icon, ICONS, Workbench, JobView, Stages, ReviewTable, ResultPanel, EnvPanel,
         SheetPreview, SheetTable, ReportFrame, windowOf, columnLayout, textWidth, WorkspaceCreate, DatasetAdd, DatasetPanel, TaskRail, EnvCard,
         FeatureTile, Detail, featureState, chipClass, pollDelay, runIsStale, hasActiveRun,
-        ConfigEdit, IntakePendingBanner, DICT, translate },
+        ConfigEdit, IntakePendingBanner, DICT, translate,
+        ExperimentSpace, ExperimentFunctionTile, ExperimentAddTile, experimentIcon, startCustomSession,
+        AssetStatus, ASSET_STATUS, assetFormFromDetail, assetPayloadFromForm, AssetEditor, AssetContentView,
+        RunRecords, RunDetail, RUN_STATUS, RUN_OUTCOME },
     }
   },
 })

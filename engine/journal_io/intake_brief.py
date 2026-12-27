@@ -17,7 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from .bank import BANK_FIELDS
+from .bank import BANK_FIELDS, PREAMBLE_ACCOUNT
 from .fields import FIELDS
 from .intake_library import IntakeLibrary
 from .kinds import all as all_kinds
@@ -121,17 +121,6 @@ def build_brief(plan: Mapping[str, Any], gates: Mapping[str, Mapping[str, Sequen
                 if entry["reason"]:
                     warnings.append(f"{label}：{entry['reason']}")
 
-        if group.get("account_conflict"):
-            values = "、".join(str(item.get("value") or "")
-                              for item in (group.get("accounts") or []))
-            if real_account_column:
-                notes.append(
-                    f"表头区有多个账号：{values}；表内有账号列「{real_account_column}」，"
-                    "映射到该列按行区分即可")
-            else:
-                warnings.append(
-                    f"表头区有多个不同账号：{values}；表内没有账号列，"
-                    "不要自动猜标题区账号，需要确认账号来源或检查是否缺账号列")
         if group.get("direction_conflict"):
             warnings.append("组内不同表的收支方向列不一致")
         if group.get("party_conflict"):
@@ -159,7 +148,41 @@ def build_brief(plan: Mapping[str, Any], gates: Mapping[str, Mapping[str, Sequen
         accounts = [item for item in (group.get("accounts") or [])
                     if isinstance(item, Mapping)]
         account = None
-        if len(accounts) == 1 and not group.get("account_conflict"):
+        values = "、".join(str(item.get("value") or "") for item in accounts)
+        by_sheet = bool(group.get("account_by_sheet"))
+        has_hint_meta = "account_by_sheet" in group
+        if accounts and real_account_column and len(accounts) > 1:
+            notes.append(
+                f"表头区有多个账号：{values}；表内有账号列「{real_account_column}」，"
+                "映射到该列按行区分即可")
+        elif accounts and not real_account_column:
+            safe = by_sheet or (not has_hint_meta and len(accounts) == 1
+                                and not group.get("account_conflict")
+                                and not group.get("account_ambiguous"))
+            if safe:
+                account = {"value": str(accounts[0].get("value") or ""),
+                           "label": str(accounts[0].get("label") or "")}
+                if by_sheet or len(accounts) > 1:
+                    # 每张表各有自己的标题区账号（可能按月/按户不同），读表时
+                    # `账号(标题区)` 是逐表兑现的，不是把第一个账号复制到全组。
+                    account.update({"by_sheet": True,
+                                    "values": [str(item.get("value") or "")
+                                               for item in accounts]})
+                    if by_sheet:
+                        notes.append(
+                            f"各表标题区各有 1 个账号：{values}；表内没有账号列，"
+                            f"可映射标题区账号列「{PREAMBLE_ACCOUNT}」，"
+                            "读表时按每张表各自取值")
+            elif group.get("account_ambiguous"):
+                warnings.append(
+                    f"表头区有多个不同账号：{values}；表内没有账号列，"
+                    "不要自动猜标题区账号，需要确认账号来源或检查是否缺账号列")
+            else:
+                warnings.append(
+                    f"表头区只在部分表找到账号（{values}）；表内没有账号列，"
+                    "不要统一套用标题区账号，需要确认缺少的账号或补账号列")
+        elif (len(accounts) == 1 and not group.get("account_conflict")
+              and (real_account_column or not has_hint_meta or by_sheet)):
             account = {"value": str(accounts[0].get("value") or ""),
                        "label": str(accounts[0].get("label") or "")}
         direction = group.get("direction") if not group.get("direction_conflict") else None
@@ -174,7 +197,8 @@ def build_brief(plan: Mapping[str, Any], gates: Mapping[str, Mapping[str, Sequen
             required = [str(key) for key in gate.get("required") or ()]
             suggested = library.suggest(
                 columns, spec.id, required,
-                account=account, direction=direction, party=party)
+                account=account, direction=direction, party=party,
+                stats=group.get("column_stats"))
             missing = [str(key) for key in (suggested.get("missing") or [])]
             total = len(required)
             matched = total - len(missing)
@@ -221,6 +245,7 @@ def build_brief(plan: Mapping[str, Any], gates: Mapping[str, Mapping[str, Sequen
             "suggestions": suggestions,
             "suggestions_omitted": omitted_kinds,
             "history": history,
+            "column_stats": group.get("column_stats") or {"rows": 0, "nonblank": {}},
             "account": account,
             "direction": direction,
             "party": party,
@@ -256,6 +281,8 @@ def build_brief(plan: Mapping[str, Any], gates: Mapping[str, Mapping[str, Sequen
         "workspace": {"kinds": workspace_kinds},
         "kinds": kinds_out,
         "field_catalog": catalog,
+        "column_stats_note": "groups[].column_stats 只统计扫描时读到的样例行"
+                             "（非空数/样例行数），用于初筛与建议映射，不代表全表完整率。",
         "groups": groups_out,
     }
 

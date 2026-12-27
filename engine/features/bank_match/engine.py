@@ -1,52 +1,44 @@
 # -*- coding: utf-8 -*-
-"""银行流水匹配 —— 把 journal_io 的两份表喂给既有引擎。
+"""银行流水匹配的边界层：标准资料 ↔ 算法标准列，外加账户配对、结果收集与复核候选。
 
-引擎（`features/bank_match/matcher/`）自己认列、自己清洗、自己分科目。接进 jobflow
-要做的是**边界上的三件事**，算法一行不改：
+`matcher/` 只认识标准列和已解析的日期；它不读 Excel、不猜表头、不做账户配对。
+本模块承担四件事：
 
-    ① 认列    把 journal_io / journal_io.bank 的映射翻成引擎的字段名，
-              不让引擎的 `FieldMapper` 再猜一遍（它和 journal_io 会给出不同答案）
-    ② 配对    哪份流水属于哪个「银行存款-XX」明细科目。引擎不做这件事；原
-              Streamlit 页面靠人一个个选。这里按账户列 → 文件名/账号关键字 →
-              唯一候选的顺序自动配，配不上的**报出来**，不悄悄全量乱配。
-    ③ 收结果  引擎按科目、按月份返回对象；这里落成行表（parquet）和 id 清单，
-              下游复核/导出只认 idx，不重新跑引擎。
+    ① 列适配   journal_io 认出的序时账 / 合并流水 → matcher 固定列名。
+    ② 配对    合并流水的一个账号单元 ↔ 一个「银行存款-XX」明细科目：
+              人工指定 / 账号台账 / 账号与科目名自动打分 / 文件名 / 消去法；
+              配不上的不猜，作为未配对流水报出来。
+    ③ 收结果  matcher 的领域对象 → matches / unmatched_* / gl 四张行表。
+    ④ 复核候选 未匹配流水在「同科目 + 同月 + 同方向」的剩余账里按可信度取前三。
 
-引擎的 `JournalEntry.idx / BankEntry.idx` 就是传进去那张表的 index。序时账保持
-原表 index（= 原 Excel 行号）；流水在合并多份文件时**重置成全局 idx**，再用
-`_file/_row` 两列记回是哪份文件的第几行——一张表里两套行号，混了就只有一份
-流水的行号可用。
+行号口径：`JournalEntry.idx` 是对方科目分析后条目表里的唯一序号（拆分行各有一个，
+被拆父行整体另用互不冲突的负数序号）；`JournalEntry.source_idx` 才指向变形前的
+原始银行行。`BankEntry.idx` 是合并流水的全局 `_idx`，`_file/_row` 记回来源文件与
+文件内位置。下游复核 / 导出只认这些整数 idx。
 """
 
 from __future__ import annotations
 
 import re
+from itertools import zip_longest
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import pandas as pd
 
 import journal_io
+from features.bank_match.matcher.core.amount_alignment import align_bank_amounts
 from features.bank_match.matcher.core.matcher import ReconciliationEngine
 
-# 序时账：引擎要日期（月份分块）、凭证号（对方科目分析）、一级/明细科目、借贷。
-# 摘要与客商缺失不拦——前者只影响聚合层级，后者只影响相似度排序。
+# 序时账至少要有：日期（月份分块）、科目（分户与方向）、借贷。凭证号用于对方科目
+# 分析；摘要与客商缺失不拦——前者只影响聚合层级，后者只影响相似度排序。
 REQUIRES = ("voucher_id", "date", "subject_l1", "debit", "credit")
 
 # 银行流水：与 `journal_io.BANK_REQUIRED` 同一份口径
 BANK_REQUIRES = journal_io.BANK_REQUIRED
 
-# 引擎字段名（`FieldMapper` 的 key）→ 我们喂进去的列名。两边都写死在这里，
-# 引擎换字段名时只改这一张表。
-JOURNAL_MAP: Dict[str, str] = {
-    "entry_date": "entry_date",
-    "voucher_no": "voucher_no",
-    "abstract": "abstract",
-    "level1_account": "level1_account",
-    "detail_account": "detail_account",
-    "debit": "debit",
-    "credit": "credit",
-    "customer_name": "customer_name",
-}
+# `journal_frame` 直接产出 matcher 的固定序时账列名。
+
+# 合并流水的规范列名 → matcher 的固定流水列名；只在送进引擎前改这一处。
 BANK_MAP: Dict[str, str] = {
     "tx_date": "date",
     "counter_party": "party",
@@ -89,8 +81,13 @@ def _party_column(journal) -> pd.Series:
     return party
 
 
-def journal_frame(journal) -> Tuple[pd.DataFrame, Dict[str, str]]:
-    """序时账 → 引擎字段表（index 保持原表行号）。"""
+def journal_frame(journal) -> pd.DataFrame:
+    """序时账 → matcher 固定列名（index 保持原表行号）。
+
+    本币 `debit / credit` 原值传入；可选的原币字段只在账表里真有这一列时才带上，
+    这样对齐层能区分「只有本币」「单列原币」「借贷双列原币」三种结构，而不是把
+    缺失列补零后误当成某种原币结构。
+    """
     frame = pd.DataFrame(index=journal.df.index)
     frame["entry_date"] = journal.dates("date")
     frame["voucher_no"] = journal.keys("voucher_id")
@@ -100,14 +97,25 @@ def journal_frame(journal) -> Tuple[pd.DataFrame, Dict[str, str]]:
     frame["debit"] = journal.money("debit")
     frame["credit"] = journal.money("credit")
     frame["customer_name"] = _party_column(journal)
-    return frame, dict(JOURNAL_MAP)
+    if journal.schema.has("currency"):
+        frame["currency"] = journal.keys("currency")
+    for key in ("amount_orig", "debit_orig", "credit_orig"):
+        if journal.schema.has(key):
+            frame[key] = journal.money(key)
+    return frame
+
+
+def amount_alignment_stats(journal_frame_: pd.DataFrame) -> Dict[str, Any]:
+    """只读预览原始银行行的对齐统计（read 阶段报口径 / 异常，不参与匹配）。"""
+    _, stats = align_bank_amounts(journal_frame_)
+    return stats
 
 
 def bank_accounts(journal_frame_: pd.DataFrame) -> List[str]:
     """序时账里的「银行存款」明细科目（引擎按它分账）。
 
     `明细科目` 为空时引擎用「未分类」；这里必须用同一个名字，否则
-    `run(detail_account=…)` 找不到这一组，结果会静默是空的。
+    `match_account(…)` 找不到这一组，结果会静默是空的。
     """
     mask = journal_frame_["level1_account"].astype(str).str.contains("银行存款", na=False)
     names = (journal_frame_.loc[mask, "detail_account"]
@@ -388,42 +396,33 @@ def _account_bank_frame(bank_table: pd.DataFrame, idxs: Iterable[int]) -> pd.Dat
     return part
 
 
-def open_matcher(journal_frame_: pd.DataFrame, journal_map: Dict[str, str],
-                 *, tol: float = 0.01, date_window_days: int = 31
-                 ) -> ReconciliationEngine:
+def open_matcher(journal_frame_: pd.DataFrame, *, tol: float = 0.01,
+                 date_window_days: int = 31) -> ReconciliationEngine:
     """建一个引擎，**一份序时账只喂一次**。
 
-    引擎按明细科目调 `run(detail_account=…)`，每次换一份流水子集；序时账的
-    对方科目分析与清洗和流水无关，引擎内部会缓存。一个科目建一个引擎的话，
-    15 个科目就要把同一本账分析 15 遍（真账 1.1 万行实测 22 秒，缓存后 2 秒）。
+    `ReconciliationEngine` 在构造时完成对方科目分析和序时账清洗；之后
+    `match_account(科目, 该科目流水)` 可反复调用，不会重做序时账这一段。
     """
-    matcher = ReconciliationEngine(tol=tol, date_window_days=date_window_days)
-    matcher.load_journal(journal_frame_, manual_map=journal_map)
-    return matcher
+    return ReconciliationEngine(
+        journal_frame_, tol=tol, date_window_days=date_window_days
+    )
 
 
 def run_account(matcher: ReconciliationEngine, bank_table: pd.DataFrame,
                 account: str, bank_idxs: Iterable[int]) -> Dict[str, Any]:
-    """跑一个明细科目，把引擎结果摊成 id + 对象。
+    """用指定明细科目的流水子集核对本科目，返回 id + 领域对象。
 
-    引擎按「月份 × 收支」分块；没有流水的块里，序时账全部进 unmatched_gl。
-    流水在"账上没有该月/该方向"时引擎根本看不到——这些在后面按
-    「全部流水 − 出现过的流水」补出来，不能指望结果里会有。
+    块内没配上的流水由引擎放进 unmatched_bank；流水的「月份 × 方向」在序时账里
+    根本没有对应块时引擎看不到它——这些由上层按「全部流水 − 已出现流水」补出。
     """
     sub = _account_bank_frame(bank_table, bank_idxs)
-    matcher.load_bank("bank", sub, manual_map=BANK_MAP)
-    results = matcher.run(detail_account=account) or {}
-    result = results.get(account)
-
-    matches: List[Tuple[Any, List[Any], str]] = []
-    unmatched_gl: List[Any] = []
-    unmatched_bank: List[Any] = []
-    if result is not None:
-        matches = list(result.matches or [])
-        unmatched_gl = list(result.unmatched_gl or [])
-        unmatched_bank = list(result.unmatched_bank or [])
-    return {"account": account, "matches": matches,
-            "unmatched_gl": unmatched_gl, "unmatched_bank": unmatched_bank,
+    engine_bank = sub.rename(
+        columns={column: field for field, column in BANK_MAP.items()}
+    )
+    result = matcher.match_account(account, engine_bank)
+    return {"account": account, "matches": list(result.matches),
+            "unmatched_gl": list(result.unmatched_gl),
+            "unmatched_bank": list(result.unmatched_bank),
             "bank_rows": int(len(sub))}
 
 
@@ -450,6 +449,11 @@ def collect(journal_frame_: pd.DataFrame, banks_results: List[Dict[str, Any]]
             "amount": abs(amount),
             "direction": "income" if amount > 0 else ("expense" if amount < 0 else ""),
             "party": party,
+            "source_idx": int(getattr(entry, "source_idx", None)
+                              if getattr(entry, "source_idx", None) is not None
+                              else entry.idx),
+            "currency": str(getattr(entry, "currency", "") or ""),
+            "amount_basis": str(getattr(entry, "amount_basis", "") or ""),
         }
         gl_rows.setdefault(row["idx"], row)
         return row
@@ -459,15 +463,22 @@ def collect(journal_frame_: pd.DataFrame, banks_results: List[Dict[str, Any]]
                 "amount": abs(float(entry.amount or 0.0)),
                 "direction": "income" if entry.is_income else "expense"}
 
+    next_relation = 0
     for result in banks_results:
         account = result["account"]
-        for gl, bank_entries, method in result["matches"]:
-            _gl_row(gl, account)
-            for bank_entry in bank_entries:
-                bank_seen.add(int(bank_entry.idx))
+        for group in result["matches"]:
+            next_relation += 1
+            for gl in group.gl:
+                _gl_row(gl, account)
+            bank_seen.update(int(row.idx) for row in group.bank)
+            # 每一侧的明细只写一次。编号关联整组，两列同排只是并列展示。
+            for gl, bank_entry in zip_longest(group.gl, group.bank):
                 match_rows.append({
-                    "account": account, "gl_idx": int(gl.idx),
-                    "bank_idx": int(bank_entry.idx), "method": str(method),
+                    "account": account, "relation_id": f"R{next_relation}",
+                    "gl_idx": gl.idx if gl is not None else None,
+                    "bank_idx": bank_entry.idx if bank_entry is not None else None,
+                    "method": group.method, "ambiguous": group.ambiguous,
+                    "view": getattr(group, "view", ""),
                 })
         for gl in result["unmatched_gl"]:
             _gl_row(gl, account)
@@ -477,15 +488,17 @@ def collect(journal_frame_: pd.DataFrame, banks_results: List[Dict[str, Any]]
             bank_unmatched.append({"account": account, "bank_idx": int(bank_entry.idx),
                                    **_bank_row(bank_entry, account)})
 
+    matches = pd.DataFrame(match_rows, columns=["account", "relation_id", "gl_idx",
+                                                 "bank_idx", "method", "ambiguous", "view"])
     return {
-        "matches": pd.DataFrame(match_rows,
-                                columns=["account", "gl_idx", "bank_idx", "method"]),
+        "matches": matches.astype({"gl_idx": "Int64", "bank_idx": "Int64"}),
         "unmatched_gl": pd.DataFrame(gl_unmatched, columns=["account", "gl_idx"]),
         "unmatched_bank": pd.DataFrame(bank_unmatched,
                                        columns=["account", "bank_idx", "amount", "direction"]),
         "gl": pd.DataFrame(list(gl_rows.values()),
                            columns=["idx", "account", "date", "voucher", "summary",
-                                    "amount", "direction", "party"]),
+                                    "amount", "direction", "party", "source_idx",
+                                    "currency", "amount_basis"]),
         "bank_seen": bank_seen,
     }
 
@@ -547,6 +560,8 @@ def candidates_for(bank_row: Dict[str, Any], gl_pool: pd.DataFrame) -> List[Dict
             "summary": _text(gl.get("summary")),
             "diff": round(diff, 2), "days": int(days), "similarity": sim,
             "score": round(score, 2),
+            "currency": _text(gl.get("currency")),
+            "amount_basis": _text(gl.get("amount_basis")),
         })
     out.sort(key=lambda item: (item["score"], item["gl_idx"]))
     return out[:MAX_CANDIDATES]

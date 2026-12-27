@@ -2,8 +2,8 @@
 """银行流水 —— 第二份数据契约（序时账之外唯一的另一种表）。
 
 它和 `journal_io.fields` 是**同一套认列规则**（`FieldSpec` + 精确/子串两段识别），
-不做第二套列名识别：`features/bank_match/matcher` 自带的 `FieldMapper` 和这里会给出
-不同答案，接了功能之后一律以这里为准，再把映射喂给引擎。
+系统里只有这一套列名识别。下游 `features/bank_match/matcher` 直接接收这里的标准列
+（由 `features/bank_match/engine.py` 适配），算法层不再认原表表头。
 
 和序时账的三处不同：
 
@@ -86,7 +86,10 @@ BANK_FIELDS: Tuple[FieldSpec, ...] = (
     FieldSpec(
         key="counterparty", label="交易方",
         # 「对方账户」常在流水里和「对方户名」并存：先认户名，认不到再退回账户
-        aliases=("交易方", "对方户名", "对方单位", "对方名称", "交易对手", "对手方",
+        aliases=("交易方", "对方户名", "对方单位", "对方名称",
+                 # 「对方账号名称」虽然在中文里带“账号”，带的其实是户名；必须排在
+                 # 「对方账号」之前，否则会把一列账号数字当成交易方名称。
+                 "对方账号名称", "对方帐号名称", "交易对手", "对手方",
                  "对方账户", "对方帐号",
                  # 招行/建行的对账单把对方写成一列「收(付)方名称」：来账是付款人、
                  # 往账是收款人，但列的语义就是"对方"，方向由借贷两列自己区分。
@@ -118,8 +121,9 @@ BANK_FIELDS: Tuple[FieldSpec, ...] = (
     ),
     FieldSpec(
         key="summary", label="摘要",
-        aliases=("摘要", "交易摘要", "用途", "交易说明", "备注", "summary", "abstract",
-                 "description"),
+        # 「客户附言」是部分民生/他行导出的交易摘要（老格式没有「摘要」列）。
+        aliases=("摘要", "交易摘要", "用途", "交易说明", "客户附言", "备注", "summary",
+                 "abstract", "description"),
     ),
     FieldSpec(
         key="serial_no", label="流水号",
@@ -667,6 +671,19 @@ def _apply_party_rule(bank: "Bank", *, strict: bool = False) -> Dict[str, Any]:
                 f"{name}：找不到「付款人名称 / 收款人名称」两列，没法按方向取交易方；"
                 "请手工把交易方映射到其中一列。")
         return {}
+    if bank.df.empty:
+        # 某个月没有交易、但表头/标题区/列映射都齐全：空表本来就没有方向可认，
+        # 不该因此把整组（还有别的有数据的月份）判成映射失败。按方向取交易方
+        # 仍然兑现成空列，后续 normalize / 合并照常跳过零行。
+        bank.df[PARTY_BY_DIRECTION] = pd.Series([], index=bank.df.index, dtype="object")
+        bank.schema.mapping["counterparty"] = PARTY_BY_DIRECTION
+        bank.party_source = {
+            "column": PARTY_BY_DIRECTION,
+            "by": str(bank.schema.get("amount") or ""),
+            "basis": "empty",
+            "income": party["income"], "expense": party["expense"],
+        }
+        return bank.party_source
     directions, source = resolve_directions(bank.df, bank.schema)
     if not (directions != "").any():
         if strict:
@@ -1107,7 +1124,9 @@ def load_bank_files(specs: Sequence[Dict[str, Any]], *,
                          sheet=spec.get("sheet"), header_row=spec.get("header_row"))
         apply_mapping(bank, spec.get("mapping") or {})
         bank.require(BANK_REQUIRED)
-        if bank.schema.has("account"):
+        # 合法空表（本月 0 笔）没有可校验的账号值；只要不是空表，账号列就必须
+        # 真有有效账号，不能靠空列混过账号→明细科目的联动。
+        if bank.schema.has("account") and not bank.df.empty:
             filled = sum(1 for value in bank.df[bank.schema.get("account")].tolist()
                          if clean_account(value)[0])
             if not filled:
@@ -1193,7 +1212,7 @@ def load_bank_plan(plan: Dict[str, Any], *, dedupe: bool = False
                          header_rows=int(item.get("header_rows") or 1))
         apply_mapping(bank, item.get("mapping") or {})
         bank.require(BANK_REQUIRED)
-        if bank.schema.has("account"):
+        if bank.schema.has("account") and not bank.df.empty:
             filled = sum(1 for value in bank.df[bank.schema.get("account")].tolist()
                          if clean_account(value)[0])
             if not filled:

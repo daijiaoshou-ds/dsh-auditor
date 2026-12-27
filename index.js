@@ -1,6 +1,8 @@
 import { registerRoutes } from './src/http.js'
 import { createEnv } from './src/env.js'
 import { createIntake } from './src/intake.js'
+import { createLab } from './src/lab.js'
+import { createCustomMode } from './src/custom_mode.js'
 import { createNotifier } from './src/notify.js'
 import { createOps } from './src/ops.js'
 import { createPreview } from './src/preview.js'
@@ -44,6 +46,9 @@ export function apply(ctx, config) {
   // AI 上传：批次/草稿状态机 + 工具后端（只写 uploads/<batch>/.intake.json）
   const intake = createIntake({ settings, notify: notifier, tasks })
   const env = createEnv({ settings })
+  const lab = createLab({ settings })
+  // 第六个模式「定制模式」：会话进入首步前自动建账并挂上专属工具。
+  const customMode = createCustomMode({ ctx, lab })
   // 结果页的表格预览：产物 → 文字矩阵，按文件缓存；跑完不用下载也能看内容
   const preview = createPreview({ ops, settings })
 
@@ -59,9 +64,10 @@ export function apply(ctx, config) {
     }
   }, 'journal-workbench: tools')
 
-  installRoutes(ctx, { ops, settings, env, tasks, preview, intake })
+  installRoutes(ctx, { ops, settings, env, tasks, preview, intake, lab })
 
   ctx.effect(() => () => runner.dispose(), 'journal-workbench: runner')
+  ctx.effect(() => () => customMode.dispose(), 'journal-workbench: 定制模式')
 }
 
 /**

@@ -77,10 +77,10 @@
 | **字段智能识别** | 自动识别序时账/银行流水的标准列，支持逐份手动修正映射（两份表各一套字段） |
 | **科目-流水配对** | 按流水的银行账号 ↔ 明细科目自动配对（科目名里的账号被空格/括号断写也认）；配不上的明确报出，不猜 |
 | **重复流水告警** | 同一笔被两份流水重复导出时按流水号报出来（默认不删） |
-| **多级匹配引擎** | 1v1 精确匹配 → 双向聚合漏斗 → 回溯/DP 求解 → 时序兜底 |
+| **匹配组** | 按科目、月份和收支方向生成 1v1、Nv1、1vM、NvM 候选，对争用同一明细的候选联合择优；被对方科目拆分的原始父行与分摊明细同时保留，由全局选择口径 |
 | **AI 复核** | 匹配完仍有剩余、且程序给了候选的，交 AI 判「未达账项 / 配候选1-3」 |
 | **月度差异** | 序时账与银行流水按科目/月份的收入支出差异总览 |
-| **结果导出** | 核对结果 / 未达账项 / 月度差异 / 复核结论 四张表一键下载 |
+| **结果导出** | 核对结果按匹配组展示两侧明细和组差额，标记同分方案及仅总额相符的组；另附未达账项、月度差异和复核结论 |
 
 ### 🧰 小工具
 日常办公效率工具集（原「基米工具箱」桌面版功能，已全部移植为 Web 页面，复用原桌面版核心逻辑）。
@@ -267,7 +267,8 @@ plugin_manager install_bundle
 
 任务停在复核位时**不会自动叫 AI**（跑功能是跑功能，复核是另一件事）。你在页面上点
 「AI 复核这批」才叫醒这个任务的复核会话；不想复核就点「不复核，直接用」，按原判出
-结果。没有 DSH 时，命令行等价（`journal` = `journal.bat`）：
+结果。同一工作区的复核与 AI 上传共用一个绑定会话；若它被 DSH 归档或删除，下次
+叫醒会自动新建一个并改绑，归档的旧会话保留不动。没有 DSH 时，命令行等价（`journal` = `journal.bat`）：
 
 ```bash
 journal inbox                                  # 有哪些任务在等我
@@ -302,9 +303,19 @@ journal export  <run_id> --dest 输出目录
 
 **AI 上传**：工作区「资料」区另有一个「AI 上传」入口：整批上传文件（不用先选类型）→
 页面扫描结构 → 让 AI 配置 → AI 会话用 `journal_intake_brief` 拿字段组/契约/建议映射，
-用 `journal_intake_submit` 交草稿（只写上传目录里的 `.intake.json`，不写工作区）→
+发现表头行/层数识别不对时用 `journal_intake_rescan` 提交受限的 `header_row` / `header_rows`
+修正并重扫（只改本批上传副本的扫描计划，不改原件），拿新 brief 后再用
+`journal_intake_submit` 交草稿（只写上传目录里的 `.intake.json`，不写工作区）→
 页面按草稿预填，人在组卡里确认/调整后点「加入工作区」才走正常的保存。AI 读文件不强制
-用我们的工具；校验仍走同一套门槛与试读（`journal verify`），草稿、被驳回提交、忽略组都不进
+用我们的工具：探查表格首选可选的 `dsh-excel-use`（`xl_*`），再自由发挥——xl 可批量盘点
+文件/工作簿/Sheet、看结构/读值/查找汇总等，也可灵活搭配 Python/openpyxl、pandas、
+`journal_inspect` 或其它可用工具，不规定分工；Python 不是必需，没装 xl 插件就跳过用其它方式。
+`xl_load` 只是加载入口，加载后按需真正调用 `xl_*`；读表出现大面积空表、行数异常少或
+列缺失时换方式/工具交叉核实（如 `openpyxl` 的 `read_only` 可能受缓存 dimension 截断）。
+自动建议会参考扫描窗口的列非空率与列名语义（如摘要选更有值的候选、流水号优先真正的
+交易流水号而非凭证号，并识别「客户附言」「对方账号名称」）；历史确认映射仍优先，
+建议与历史命中都要拿原表实际分布核实。
+校验仍走同一套门槛与试读（`journal verify`），草稿、被驳回提交、忽略组都不进
 沉淀库。配置期间可以切去看 AI 会话；再回工作区时首页会列出未完成的 AI 批次，点「查看方案 / 继续」
 从草稿原样接上（页面重开、换视图也不会丢）。
 `brief` 的 `sheets` 同时带 0 基 `header_row` 和 Excel 行号 `header_row_1based`；`suggestions`
@@ -312,13 +323,18 @@ journal export  <run_id> --dest 输出目录
 `confidence`；表内已有账号列时，标题区多个账号只记 `notes`，不再当作冲突警告。
 银行流水把「币种」列为可选字段，合并规范表与导出自带币种列。
 
+**定制模式（Custom）**：DSH 的新会话模式列表里，审计工作台插件声明第六个模式「定制模式」。用户选它后直接给资料、说目标，例如“帮我匹配银行流水”；不用先到工作台填表，也不用复制提示词。平台在会话开始干活前于 `_storage_jobs/.labs/_runs/<运行id>/` 建立**运行目录**并绑定，原生的文件/图片附件按原始字节放本次运行的只读副本；本机路径资料由 AI 用 `journal_custom_include` 补收。会话自动拿到 `journal_custom_brief` / `journal_custom_acceptance` / `journal_custom_submit` / `journal_custom_include` / `journal_custom_asset`，不会混用旧加载器。模式启用 DSH 的完整人设（`complete: true`），系统提示词只保留我们这一份中文定制规则；原生注册表 `allow` 只放 preset 自带工具和五个 `journal_custom_*`，Host 全局工具（电脑操作、远程主机、工作区依赖等）及用户可选插件的 `xl_*` 都不进入定制会话。
+
+AI 自己看资料、定处理办法、写脚本，正式提交前自定验收并冻结：能自动检查的写 Python 检查器，不能机械判断的如实标 `review` 作局限记录。**AI 只交机器答案，不交付 Excel**；平台运行冻结检查、返回带定位样本的回执，成功时用程序把答案渲染到独立交付目录 `_storage_jobs/deliverables/`。被驳回可在同一个 DSH 会话里修正重交；当前答案副本和交付件按本次运行覆盖，不保留提交历史。审计工作台只有两个入口：**工作区 / 实验区**。实验区**一个功能一个文件夹**（如 `_storage_jobs/.labs/bank_match/`）：目录名是小写英文 slug，内部放 `SKILL.md`、`references/lessons.md`、`assets/presentation.json`、`checks/contracts.json`，以及按运行 ID 分放的 `scripts/<运行id>/`（收集的业务脚本）和 `runs/<运行id>/`（每次运行的现场：原件副本、`work/`、冻结验收、当前答案与最近回执）。没保存功能的会话，运行先放在 `.labs/_runs/<运行id>/`；保存功能时自动整体归入对应功能的 `runs/` 下。实验区界面里可以打开每次运行查看原件、验收、回执与文件清单，也可以删除单次运行；删除运行只删它的现场目录，已收集到 `scripts/` 的脚本保留；删除功能则删除整个目录（含 `scripts/` 与 `runs/`）。AI 做成后把可复用方法覆盖保存到对应功能目录（同一 slug 直接覆盖，不留旧版），立即生效、进入后续定制参考，不需要人工审批。功能只写目标与所需资料、流程、经验、呈现表字段规格、可复算的校验，不固化本次行数/金额/答案或业务脚本。每份 `SKILL.md` 的元数据层只有 `name`（英文规范名，由 slug 把下划线转连字符，如 `bank_match` → `bank-match`）和 `description`；中文显示名保留在 manifest 标题与正文。平台把已有功能的 `slug`、`name`、中文 `title`、`description` 注入**仅定制模式**的运行时上下文，其他模式不注册、不接收，完整正文仍由 `journal_custom_brief` 按需读取。实验区的「＋ 新建功能」框调用 DSH 自己的新会话入口并预选「定制模式」。`.labs` 与正式工作区隔离；`accepted` 仅表示满足 AI 自拟检查，不代表审计结论经人工确认。详见插件 README「定制模式与运行目录」。
+
 **改字段配置**：已加入工作区后，在「资料」卡上点「改字段配置」可以改已有组的 `kind` 与
 `mapping`（数据、文件、表头行不可改；有运行在跑/等复核时禁用）。保存成功会重算已解析账、
 `config_rev` +1 并把这次配置写进 `<jobs>/.intake/library.json`；旧配置跑完的结果显示「需重跑」，
 不再满足下游依赖，重新起跑会用新配置新建运行。命令行/agent 侧对应：
 `journal verify <plan.json>`、`journal intake-brief <plan.json>`、
 `journal intake-lib [--forget-header …] [--forget-word bank:列名]`；
-agent 工具为 `journal_intake_brief` / `journal_intake_submit`（与 `journal_submit` 无关）。
+agent 工具为 `journal_intake_brief` / `journal_intake_rescan` / `journal_intake_submit`
+（与 `journal_submit` 无关）。
 
 ### 序时账清洗
 
